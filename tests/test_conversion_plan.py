@@ -65,6 +65,37 @@ def test_retained_main_is_chosen_by_duration_and_missing_shanks_remain_missing(
     assert sum(r["role"] == "unknown" for r in plan["continuous_inputs"]) == 10
 
 
+def test_retained_860083_unsplit_opto_sorting_is_executable():
+    from aind_ephys_ibl_gui_conversion.planned_extraction import (
+        validate_execution_plan,
+    )
+    from aind_ephys_ibl_gui_conversion.source_provenance import (
+        parse_preprocessing_source,
+    )
+
+    path = Path(__file__).parent / "fixtures/inventory_860083_unsplit.json.gz"
+    with gzip.open(path, "rt") as handle:
+        fixture = json.load(handle)
+    observed = fixture["inventory"]
+    source = parse_preprocessing_source(fixture["preprocessing_chain"])
+    assert source["status"] == "observed"
+    assert source["segment_indices"] is None
+    analyzer = next(a for a in observed["sortings"] if a["segment_count"] == 3)
+    assert source == {
+        k: v
+        for k, v in analyzer["preprocessing_source"].items()
+        if k != "metadata_path"
+    }
+    plan = build_conversion_plan(observed, "ProbeA-1", analyzer["asset"])
+    validate_execution_plan(plan, observed)
+    assert plan["status"] == "ready"
+    assert plan["main_segment"]["raw_segment_index"] == 0
+    assert plan["main_segment"]["analyzer_segment_index"] == 0
+    assert plan["main_segment"]["sample_count"] == 125406059
+    assert plan["acquisition_header_id"] is None
+    assert len(plan["acquisition_recording_mapping"]["header_candidates"]) == 3
+
+
 def test_split_stream_keeps_physical_shank_identity(inventory):
     plan = build_conversion_plan(inventory, "ProbeB-2", "sort")
     assert plan["status"] == "ready"
@@ -220,6 +251,111 @@ def test_segments_keep_local_time_and_mapping_uncertainty(inventory):
     assert plan["policy"]["time_basis"] == "segment_local"
     assert "segment_mapping_unverified" in _codes(plan)
     assert all("offset" not in s for s in plan["main_recording"]["segments"])
+
+
+def _retained_multisegment_family(inventory, indices=None):
+    """Model unsplit sorting output with explicit raw-source provenance."""
+    count = _recording(inventory, 1)["segments"][0]["sample_count"]
+    main = _make_multisegment_main(inventory, [30000, count, 60000])
+    membership = next(
+        r
+        for r in inventory["relationships"]
+        if r["kind"] == "header_membership" and r["source"] == main["id"]
+    )
+    header = next(
+        h
+        for h in inventory["recorded_streams"]
+        if h["id"] == membership["candidates"][0]
+    )
+    for i in (2, 3):
+        other = dict(header, id=f"header{i}", recording=f"recording{i}")
+        inventory["recorded_streams"].append(other)
+        membership["candidates"].append(other["id"])
+    for analyzer in inventory["sortings"]:
+        if (
+            analyzer["stream"] != STREAM
+            or analyzer["experiment"] != "experiment1"
+        ):
+            continue
+        selection = list(range(3)) if indices is None else indices
+        analyzer.update(
+            recording="recording",
+            segment_count=len(selection),
+            sample_counts=[
+                main["segments"][i]["sample_count"] for i in selection
+            ],
+            preprocessing_source=dict(
+                status="observed",
+                folder_path="../data/raw/" + main["path"],
+                segment_indices=indices,
+            ),
+        )
+        link = next(
+            r
+            for r in inventory["relationships"]
+            if r["kind"] == "sorting_source" and r["source"] == analyzer["id"]
+        )
+        link["checks"][main["id"]]["preprocessing_source_path"] = True
+    return main
+
+
+@pytest.mark.parametrize("indices,analyzer_index", [(None, 1), ([2, 0, 1], 2)])
+def test_retained_multisegment_analyzers_select_longest_local_clock(
+    inventory, indices, analyzer_index
+):
+    main = _retained_multisegment_family(inventory, indices)
+    plan = _plan(inventory)
+    assert _codes(plan) == {"main_shanks_without_sorting"}
+    assert plan["main_segment"] == dict(
+        raw_segment_index=1,
+        analyzer_segment_index=analyzer_index,
+        sample_count=main["segments"][1]["sample_count"],
+        duration_s=main["segments"][1]["sample_count"] / 30000,
+        evidence="retained_preprocessing_source",
+    )
+    mapping = plan["acquisition_recording_mapping"]
+    assert mapping["header_id"] is None
+    assert mapping["acquisition_recording"] is None
+    assert len(mapping["header_candidates"]) == len(main["segments"])
+    assert mapping["raw_segment_index"] == 1
+    assert mapping["analyzer_segment_index"] == analyzer_index
+
+
+@pytest.mark.parametrize(
+    "defect", ["counts", "source", "duplicate", "group", "tie", "header"]
+)
+def test_multisegment_source_uncertainty_is_not_waived(inventory, defect):
+    main = _retained_multisegment_family(inventory)
+    analyzers = [
+        a
+        for a in inventory["sortings"]
+        if a["stream"] == STREAM and a["experiment"] == "experiment1"
+    ]
+    if defect == "counts":
+        analyzers[0]["sample_counts"][0] += 1
+    elif defect == "source":
+        analyzers[0]["preprocessing_source"]["status"] = "unsupported"
+    elif defect == "duplicate":
+        analyzers[0]["preprocessing_source"]["segment_indices"] = [0, 1, 1]
+    elif defect == "group":
+        analyzers[0]["preprocessing_source"]["segment_indices"] = [1, 0, 2]
+        analyzers[0]["sample_counts"] = [
+            main["segments"][1]["sample_count"],
+            30000,
+            60000,
+        ]
+    elif defect == "tie":
+        main["segments"][2]["sample_count"] = main["segments"][1][
+            "sample_count"
+        ]
+        for analyzer in analyzers:
+            analyzer["sample_counts"][2] = main["segments"][1]["sample_count"]
+    else:
+        next(h for h in inventory["recorded_streams"] if h["id"] == "header2")[
+            "channel_count"
+        ] = 1
+    plan = _plan(inventory)
+    assert _codes(plan) - {"main_shanks_without_sorting"}
 
 
 def _make_multisegment_main(inventory, counts):

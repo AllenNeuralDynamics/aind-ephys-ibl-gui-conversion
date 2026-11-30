@@ -19,6 +19,8 @@ _PRESERVE_SEGMENTS = {
     "AstypeRecording",
     "InterpolateMotionRecording",
     "RemoveArtifactsRecording",
+    "SilencedPeriodsRecording",
+    "DetectAndRemoveBadChannelsRecording",
 }
 
 

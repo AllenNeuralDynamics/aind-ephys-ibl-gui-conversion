@@ -249,6 +249,11 @@ def _selected_main_index(
         return int(segment["raw_segment_index"])
     if len(main["segments"]) != 1:
         raise ValueError("Main multisegment time mapping is unverified")
+    if any(
+        len(_observed(a, sortings)["sample_counts"]) != 1
+        for a in plan["analyzers"]
+    ):
+        raise ValueError("Analyzer multisegment time mapping is unverified")
     return 0
 
 
@@ -335,6 +340,9 @@ def prepare_extraction(
     configs = {r["id"]: r for r in inventory["channel_configurations"]}
     main = _observed(plan["main_recording"], records)
     main_index = _selected_main_index(plan, main, sortings)
+    analyzer_index = (plan.get("main_segment") or {}).get(
+        "analyzer_segment_index", 0
+    )
     selected = sorted(
         (r for r in plan["continuous_inputs"] if r["selected"]),
         key=lambda r: (r["id"] != main["id"], r["id"]),
@@ -401,12 +409,8 @@ def prepare_extraction(
         path = resolve_reference(reference, roots)
         analyzer = _load_analyzer(path)
         _validate_live(analyzer, observed, configs)
-        if analyzer.get_num_segments() != 1:
-            raise ValueError(
-                "Analyzer multisegment time mapping is unverified"
-            )
         if (
-            analyzer.get_num_samples(0)
+            analyzer.get_num_samples(analyzer_index)
             != main["segments"][main_index]["sample_count"]
         ):
             raise ValueError("Analyzer does not match selected main segment")

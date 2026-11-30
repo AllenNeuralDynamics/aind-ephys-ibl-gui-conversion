@@ -534,3 +534,138 @@ def test_worker_rejects_an_inconsistent_saved_segment_choice(planned):
     with pytest.raises(ValueError, match="Saved main segment"):
         _prepare(planned)
     assert not planned[-1].exists()
+
+
+def test_legacy_plan_cannot_implicitly_choose_an_analyzer_segment(planned):
+    plan, inv, _, output = planned
+    inv["sortings"][0]["sample_counts"].append(30000)
+    plan["inventory_digest"] = inventory_digest(inv)
+    with pytest.raises(ValueError, match="Analyzer multisegment time mapping"):
+        _prepare(planned)
+    assert not output.exists()
+
+
+def _unsplit_analyzers(planned, indices):
+    """Save real three-segment analyzers with distinct per-spike extensions."""
+    plan, inv, roots, _ = planned
+    row = inv["recordings"][0]
+    path = roots["raw"] / row["path"]
+    original = si.read_zarr(path)
+    rec = si.NumpyRecording(
+        [
+            np.zeros((90000, 4), dtype="float32"),
+            original.get_traces(),
+            np.zeros((60000, 4), dtype="float32"),
+        ],
+        30000,
+    )
+    rec.set_probe(original.get_probe())
+    rec.set_channel_gains(1)
+    rec.set_channel_offsets(0)
+    shutil.rmtree(path)
+    rec.save(format="zarr", folder=path, verbose=False)
+    row["segments"][:] = [
+        dict(index=i, sample_count=n, channel_count=4)
+        for i, n in enumerate((90000, 150000, 60000))
+    ]
+    row["declared_segment_count"] = 3
+    for group, observed in enumerate(inv["sortings"]):
+        recording = rec.select_channels([2 * group, 2 * group + 1])
+        recording = recording.select_segments(indices)
+        times = [
+            {7: np.array([15000])},
+            {7: np.array([30000, 90000])},
+            {7: np.array([15000])},
+        ]
+        sorting = si.NumpySorting.from_unit_dict(
+            [times[i] for i in indices], 30000
+        )
+        analyzer = si.create_sorting_analyzer(sorting, recording, sparse=False)
+        analyzer.compute("random_spikes", max_spikes_per_unit=20)
+        analyzer.compute("templates", ms_before=0.5, ms_after=0.5)
+        analyzer.compute("spike_amplitudes")
+        analyzer.compute("spike_locations", method="center_of_mass")
+        analyzer.compute("quality_metrics", metric_names=["num_spikes"])
+        # Stamp unique values to detect both wrong-segment export and an
+        # inconsistent mask/permutation between spikes and extensions.
+        amps = analyzer.get_extension("spike_amplitudes").data["amplitudes"]
+        locs = analyzer.get_extension("spike_locations").data[
+            "spike_locations"
+        ]
+        amps[:] = np.arange(len(amps)) + group * 10 + 1
+        locs["y"] = amps + 100
+        analyzer_path = roots["sort"] / observed["path"]
+        shutil.rmtree(analyzer_path)
+        analyzer.save_as(format="zarr", folder=analyzer_path)
+        observed.update(
+            segment_count=3,
+            sample_counts=[
+                row["segments"][i]["sample_count"] for i in indices
+            ],
+            preprocessing_source=dict(
+                status="observed", segment_indices=indices
+            ),
+        )
+    plan["main_segment"] = dict(
+        raw_segment_index=1,
+        analyzer_segment_index=indices.index(1),
+        sample_count=150000,
+        duration_s=5.0,
+        evidence="retained_preprocessing_source",
+    )
+    plan["inventory_digest"] = inventory_digest(inv)
+
+
+@pytest.mark.parametrize("indices", [[0, 1, 2], [2, 0, 1]])
+def test_unsplit_sorting_exports_only_matching_main_spikes_and_extensions(
+    planned, indices
+):
+    _unsplit_analyzers(planned, indices)
+    execution = _prepare(planned)
+    assert execution.stream.main_block.segment_index == 1
+    assert execution.stream.main_block.duration == 5
+    assert execution.stream.main_block.recording.get_times()[0] == 0
+    extract_continuous(
+        Path("unused"),
+        Path("unused"),
+        execution=execution,
+        extra_metrics=(),
+        num_parallel_jobs=1,
+    )
+    extract_spikes(Path("unused"), Path("unused"), execution=execution)
+    output = execution.stream.output_folder
+    np.testing.assert_array_equal(
+        np.load(output / "spikes.times.npy"), [1, 1, 3, 3]
+    )
+    np.testing.assert_array_equal(
+        np.load(output / "spikes.clusters.npy"), [0, 1, 0, 1]
+    )
+    # In source order the selected segment follows one or two other spikes.
+    start = indices.index(1) + 1
+    expected = np.array([start, start + 10, start + 1, start + 11])
+    np.testing.assert_array_equal(
+        np.load(output / "spikes.amps.npy"), -expected
+    )
+    np.testing.assert_array_equal(
+        np.load(output / "spikes.depths.npy"), expected + 100
+    )
+    metrics = pd.read_csv(output / "clusters.metrics.csv")
+    assert metrics.source_segment_index.tolist() == [indices.index(1)] * 2
+    assert metrics.source_raw_segment_index.tolist() == [1, 1]
+    assert (
+        metrics.quality_metrics_scope.tolist() == ["all_analyzer_segments"] * 2
+    )
+    assert metrics.num_spikes.tolist() == [4, 4]
+    execution.write_receipt(output, "complete")
+    saved = json.loads((output / "ephys_extraction.json").read_text())
+    assert saved["plan"]["main_segment"][
+        "analyzer_segment_index"
+    ] == indices.index(1)
+
+
+def test_unsplit_analyzer_segment_tampering_fails_before_output(planned):
+    _unsplit_analyzers(planned, [0, 1, 2])
+    planned[0]["main_segment"]["analyzer_segment_index"] = 0
+    with pytest.raises(ValueError, match="Saved main segment"):
+        _prepare(planned)
+    assert not planned[-1].exists()

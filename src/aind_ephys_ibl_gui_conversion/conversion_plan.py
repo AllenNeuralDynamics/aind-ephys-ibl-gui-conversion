@@ -225,56 +225,82 @@ def _contact_agrees(raw: Row | None, other: Row) -> bool:
     )
 
 
+def _analyzer_segments(main: Row, analyzer: Row) -> list[int] | None:
+    """Map every analyzer segment to its raw source without inventing order."""
+    counts = analyzer.get("sample_counts") or []
+    if not counts or analyzer.get("segment_count") != len(counts):
+        return None
+    raw_counts = [s["sample_count"] for s in main["segments"]]
+    reference = analyzer.get("preprocessing_source")
+    if reference is None:
+        # Legacy metadata can identify a single unique segment by length.
+        matches = [
+            i for i, count in enumerate(raw_counts) if counts == [count]
+        ]
+        return matches if len(matches) == 1 else None
+    if reference.get("status") != "observed":
+        return None
+    indices = reference.get("segment_indices")
+    if indices is None:
+        indices = list(range(len(raw_counts)))
+    if (
+        not isinstance(indices, list)
+        or len(indices) != len(counts)
+        or any(
+            type(i) is not int or not 0 <= i < len(raw_counts) for i in indices
+        )
+        or len(set(indices)) != len(indices)
+        or counts != [raw_counts[i] for i in indices]
+    ):
+        return None
+    return indices
+
+
 def selected_segment(main: Row, analyzers: list[Row]) -> Row | None:
     """Resolve one local sample clock within an already identified source.
 
     Lengths resolve segments only after asset/experiment/stream and physical
-    source checks. Every analyzer group must identify the same unique segment.
+    source checks. Multisegment analyzers require retained source provenance;
+    every group must map the chosen raw segment to the same analyzer index.
     """
     segments = main["segments"]
     if (
         _duration(main) is None
         or [s["index"] for s in segments] != list(range(len(segments)))
         or not analyzers
-        or any(a.get("segment_count") != 1 for a in analyzers)
     ):
         return None
-    references = [
-        a["preprocessing_source"]
-        for a in analyzers
-        if a.get("preprocessing_source") is not None
-    ]
-    explicit_indices = set()
-    for reference in references:
-        if reference.get("status") != "observed":
+    mappings = []
+    for analyzer in analyzers:
+        mapping = _analyzer_segments(main, analyzer)
+        if mapping is None:
             return None
-        indices = reference.get("segment_indices")
-        if indices is None:
-            indices = list(range(len(segments)))
-        if len(indices) != 1 or type(indices[0]) is not int:
-            return None
-        explicit_indices.add(indices[0])
-    if references and len(explicit_indices) != 1:
+        mappings.append(mapping)
+    if any(len(m) > 1 for m in mappings):
+        maximum = max(s["sample_count"] for s in segments)
+        targets = [
+            s["index"] for s in segments if s["sample_count"] == maximum
+        ]
+    else:
+        targets = list({m[0] for m in mappings})
+    if len(targets) != 1:
         return None
-    matches = [
-        s
-        for s in segments
-        if s["sample_count"] > 0
-        and (not references or s["index"] in explicit_indices)
-        and all(
-            a.get("sample_counts") == [s["sample_count"]] for a in analyzers
-        )
-    ]
-    if len(matches) != 1:
+    target = targets[0]
+    if any(target not in m for m in mappings):
         return None
-    segment = matches[0]
+    analyzer_indices = {m.index(target) for m in mappings}
+    if len(analyzer_indices) != 1:
+        return None
+    segment = segments[target]
+    if segment["sample_count"] <= 0:
+        return None
     return dict(
         raw_segment_index=segment["index"],
-        analyzer_segment_index=0,
+        analyzer_segment_index=analyzer_indices.pop(),
         sample_count=segment["sample_count"],
         duration_s=segment["sample_count"] / main["sampling_frequency"],
         evidence="retained_preprocessing_source"
-        if references
+        if any(a.get("preprocessing_source") is not None for a in analyzers)
         else "single_segment"
         if len(segments) == 1
         else "unique_sample_count_with_source_checks",
@@ -306,8 +332,8 @@ def _validate_family(
         checks = dict(link.get("checks", {}).get(main["id"], {}))
         if analyzer.get("preprocessing_source") is not None:
             checks.setdefault("preprocessing_source_path", None)
-        # Discovery compares whole segment vectors. A single-segment analyzer
-        # can instead match one unique segment of this identified raw source.
+        # Discovery compares whole vectors. Verified retained selections can
+        # instead describe a subset or reordering of this identified source.
         if (
             len(main["segments"]) > 1
             and plan["main_segment"] is not None
@@ -373,6 +399,8 @@ def _validate_acquisition_mapping(
     headers = [
         h for h in inventory["recorded_streams"] if h["id"] in header_ids
     ]
+    if _retained_multisegment_mapping(plan, inventory, main, family, headers):
+        return
     # The dispatcher labels split Zarr segments recording1, recording2, ...
     # independently of the original Open Ephys directory names. One acquired
     # recording and one raw segment have an unambiguous correspondence even
@@ -434,6 +462,50 @@ def _validate_acquisition_mapping(
                 if single
                 else "matching_recording_name",
             )
+
+
+def _retained_multisegment_mapping(
+    plan: Row, inventory: Row, main: Row, family: Row, headers: list[Row]
+) -> bool:
+    """Keep header candidates when provenance already fixes the sample clock.
+
+    Header folder names do not establish their order in a compressed Zarr.
+    They need not be assigned to extract an explicitly identified segment.
+    """
+    analyzers = [
+        a for a in inventory["sortings"] if a["id"] in family["analyzer_ids"]
+    ]
+    if not plan.get("main_segment") or not any(
+        a.get("segment_count", 0) > 1 for a in analyzers
+    ):
+        return False
+    if not headers or len(headers) != len(main["segments"]):
+        _issue(plan, "acquisition_recording_mapping_unverified", "incomplete")
+    elif any(
+        h.get("sampling_frequency") is None or h.get("channel_count") is None
+        for h in headers
+    ):
+        _issue(plan, "acquisition_header_metadata_unverified", "incomplete")
+    elif any(
+        h["sampling_frequency"] != main["sampling_frequency"]
+        or {s["channel_count"] for s in main["segments"]}
+        != {h["channel_count"]}
+        for h in headers
+    ):
+        _issue(plan, "acquisition_header_metadata_conflict", "error")
+    else:
+        plan["acquisition_recording_mapping"] = dict(
+            header_id=None,
+            acquisition_recording=None,
+            header_candidates=sorted(h["id"] for h in headers),
+            sorting_recording=family.get("recording"),
+            raw_segment_index=plan["main_segment"]["raw_segment_index"],
+            analyzer_segment_index=plan["main_segment"][
+                "analyzer_segment_index"
+            ],
+            evidence="retained_preprocessing_source_without_header_assignment",
+        )
+    return True
 
 
 def _shank_coverage(
@@ -677,11 +749,13 @@ def _choose_families(
     chosen = [
         f
         for f in families
-        if all(
-            analyzers[key].get("segment_count") == 1
-            and analyzers[key].get("sample_counts") == [maximum]
-            for key in f["analyzer_ids"]
+        if (
+            segment := selected_segment(
+                main, [analyzers[key] for key in f["analyzer_ids"]]
+            )
         )
+        is not None
+        and segment["sample_count"] == maximum
     ]
     if not chosen:
         _issue(plan, "segment_mapping_unverified", "incomplete")

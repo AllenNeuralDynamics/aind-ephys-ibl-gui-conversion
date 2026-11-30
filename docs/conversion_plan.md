@@ -65,8 +65,9 @@ remain local to each selected analyzer; extraction must provide the eventual
 output index mapping.
 
 Multiple raw segments retain their original indices and local time basis.
-The planner records `main_segment` when every selected analyzer has one segment
-and its sample count identifies the same unique raw segment. This check operates
+The planner records `main_segment` when every selected analyzer identifies the
+same raw segment and analyzer segment index. A single-segment analyzer can use
+a unique sample-count match when retained provenance is absent. This operates
 within the source already identified by asset, experiment, full stream, rate,
 and physical contacts. Acquisition folder names and sorting recording labels
 are separate identifiers: the sorting dispatcher numbers the segments it loads
@@ -78,7 +79,7 @@ header must still have compatible sampling and channels, and all sorting-source
 checks must pass. The plan records both names, the raw and analyzer segment
 indices, and the evidence in `acquisition_recording_mapping`, alongside
 `acquisition_header_id`. Multiple candidate headers retain the existing name
-and segment-count checks; a name mismatch leaves that mapping unverified.
+and segment-count checks for single-segment analyzers.
 Sample count alone never waives source checks.
 
 The segment decision records raw and analyzer segment indices, sample count,
@@ -86,8 +87,21 @@ duration, and evidence. By default it selects the longest raw segment before ins
 sortings and chooses its uniquely matching family. A shorter family cannot
 replace missing sorting for that segment. An explicit `sorting_family_id` can
 select a uniquely mapped shorter segment within the chosen raw recording.
-Repeated raw lengths, disagreement among analyzer groups, and genuinely
-multisegment analyzers remain unresolved. No session offsets are fabricated.
+For an analyzer containing several segments, retained preprocessing provenance
+must identify the raw Zarr and the ordered segment selection. The planner checks
+every segment's sample count, then selects the longest raw segment and its
+corresponding analyzer segment. Explicit reordering is supported when all
+analyzer groups agree on both indices. Unknown order, repeated selections,
+duration ties, and disagreement among groups remain unresolved.
+
+An unsplit multisegment analyzer may have the generic label `recording`.
+Its retained source identifies the raw segment without assigning an acquisition
+folder name. In this case the plan validates the candidate headers' count,
+sampling rates, and channel counts, and retains their IDs in
+`acquisition_recording_mapping.header_candidates`. The selected header and
+acquisition recording remain null, with evidence
+`retained_preprocessing_source_without_header_assignment`. The plan does not
+infer a header assignment from folder order.
 
 When retained `preprocessed/<analyzer-name>.json` files are available,
 discovery reads their recording descriptions as bounded JSON. It records the
@@ -103,6 +117,10 @@ sample-count fallback applies only when provenance is absent. A present but
 unreadable or unsupported description, a different source, out-of-range
 selection, or disagreement among analyzer groups leaves conversion unresolved.
 Cropping and concatenation are not assumed to preserve source sample clocks.
+The supported wrappers include optogenetic `SilencedPeriodsRecording` and
+`DetectAndRemoveBadChannelsRecording`: they preserve segment sample clocks
+while replacing trace values or removing channels. Geometry and contact checks
+still apply after channel removal.
 
 ## Continuous inputs
 
@@ -175,9 +193,11 @@ Ready plans execute. An incomplete plan may execute only when its sole finding
 is `main_shanks_without_sorting`: available main-family analyzers produce units,
 raw channels retain QC coverage, and the missing physical shanks stay in the
 saved decision. Other incomplete or blocked plans fail before ALF array output.
-A multisegment main recording can execute when `main_segment` identifies its
-single sorted segment. The worker checks that saved decision against its
-inventory and live analyzer samples. Multisegment analyzers remain unsupported.
+A multisegment main recording can execute when `main_segment` identifies the
+matching raw and analyzer segments. The worker checks the saved decision against
+its inventory and every live analyzer segment's sample count. Spike extraction
+filters the full spike vector, amplitudes, and locations with the same segment
+mask; their times remain local to the selected segment.
 Other segments of the main raw recording are excluded with reason
 `not_selected_main_segment`, preserving the previous largest-segment QC domain.
 Secondary recordings retain separate QC blocks and segment-local clocks.
@@ -198,6 +218,11 @@ durations of preceding raw segments. A stable
 time sort applies the same permutation to cluster labels, amplitudes, depths,
 and physical shank IDs. `clusters.channels.npy` maps template peaks onto the
 canonical channel table, rather than storing group-local channel indices.
+The metrics table also records `source_segment_index`,
+`source_raw_segment_index`, and `quality_metrics_scope=all_analyzer_segments`.
+Unit templates, quality metrics, and curation labels retain their source analyzer
+scope; they are not recomputed from only the exported segment. Units with no
+spikes in that segment retain their output rows.
 
 Planned `clusters.waveforms.npy` stores each unit's peak waveform with a single
 channel axis. `clusters.waveformChannels.npy` identifies that channel's table
