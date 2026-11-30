@@ -16,15 +16,18 @@ from aind_ephys_ibl_gui_conversion.spikes import _quality_metrics_with_labels
 
 
 def _analyzer_arrays(
-    analyzer: Any, rows: np.ndarray, shanks: np.ndarray
+    analyzer: Any,
+    rows: np.ndarray,
+    shanks: np.ndarray,
+    segment_index: int = 0,
 ) -> dict[str, np.ndarray]:
     """Keep extension arrays aligned to the analyzer's dense spike vector."""
     vector = analyzer.sorting.to_spike_vector()
     samples, units = vector["sample_index"], vector["unit_index"]
     if (
-        np.any(vector["segment_index"] != 0)
+        np.any(vector["segment_index"] < 0)
+        or np.any(vector["segment_index"] >= analyzer.get_num_segments())
         or np.any(samples < 0)
-        or np.any(samples >= analyzer.get_num_samples(0))
         or np.any(units < 0)
         or np.any(units >= len(analyzer.unit_ids))
     ):
@@ -35,6 +38,11 @@ def _analyzer_arrays(
     )
     if amps.shape != samples.shape or depths.shape != samples.shape:
         raise ValueError("Spike extensions do not align with spike vector")
+    selected = vector["segment_index"] == segment_index
+    samples, units = samples[selected], units[selected]
+    if np.any(samples >= analyzer.get_num_samples(segment_index)):
+        raise ValueError("Spike vector is outside planned sample/unit space")
+    amps, depths = amps[selected], depths[selected]
     template_ext = analyzer.get_extension("templates")
     templates = template_ext.get_templates(save=False)
     if (
@@ -98,9 +106,13 @@ def extract_planned_spikes(execution: PlannedExtraction) -> None:
     _, local_channel_shanks = np.unique(
         execution.channel_table.shank_ind, return_inverse=True
     )
+    selection = execution.plan.get("main_segment") or {}
+    segment_index = selection.get("analyzer_segment_index", 0)
     for reference, analyzer, path in execution.analyzers:
         rows = analyzer_rows(analyzer, execution.channel_table)
-        chunk = _analyzer_arrays(analyzer, rows, local_channel_shanks)
+        chunk = _analyzer_arrays(
+            analyzer, rows, local_channel_shanks, segment_index
+        )
         chunk["clusters"] = chunk["clusters"] + offset
         frame = _quality_metrics_with_labels(
             analyzer, path.parent.parent / "curated" / path.name
@@ -113,6 +125,11 @@ def extract_planned_spikes(execution: PlannedExtraction) -> None:
         frame["analyzer_id"] = reference["id"]
         frame["analyzer_group"] = reference["group"]
         frame["source_unit_id"] = analyzer.unit_ids
+        frame["source_segment_index"] = segment_index
+        frame["source_raw_segment_index"] = selection.get(
+            "raw_segment_index", 0
+        )
+        frame["quality_metrics_scope"] = "all_analyzer_segments"
         frame.index = pd.RangeIndex(
             offset, offset + len(frame), name="cluster_id"
         )

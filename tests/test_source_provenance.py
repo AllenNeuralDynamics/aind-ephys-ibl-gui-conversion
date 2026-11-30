@@ -43,9 +43,11 @@ def test_explicit_segment_indices_compose_without_loading_recordings():
 def test_retained_channel_slice_parent_form_is_supported():
     source = _select(_source(), [0])
     for wrapper, key in [
+        ("DetectAndRemoveBadChannelsRecording", "recording"),
         ("PhaseShiftRecording", "recording"),
         ("HighpassFilterRecording", "recording"),
         ("ChannelSliceRecording", "parent_recording"),
+        ("SilencedPeriodsRecording", "recording"),
         ("CommonReferenceRecording", "recording"),
         ("ChannelSliceRecording", "parent_recording"),
     ]:
