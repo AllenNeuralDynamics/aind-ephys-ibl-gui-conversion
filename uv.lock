@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.10"
 resolution-markers = [
     "python_full_version >= '3.15' and sys_platform == 'win32'",
@@ -36,10 +36,24 @@ wheels = [
 ]
 
 [[package]]
+name = "aind-diagnostics"
+version = "0.2.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pydantic" },
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/1f/1a/553c9d89b28f748d73d4eb2f8a922eb08b20da8642306f1b3943f1b5130b/aind_diagnostics-0.2.0.tar.gz", hash = "sha256:eec029b8a866e6245d55bced2f1f39e33e26bc2d9c35b0e422ae69205a58cccb", size = 132576, upload-time = "2026-12-01T20:39:52.278Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/05/d4/2a4966259101a591f62caf2d3464c2ace97f4fe2682f68abd1cd3071801b/aind_diagnostics-0.2.0-py3-none-any.whl", hash = "sha256:8d944a3cfcd82e54195c0e4cb6b6204a923d803074361bc93367222796eef984", size = 8019, upload-time = "2026-12-01T20:39:51.269Z" },
+]
+
+[[package]]
 name = "aind-ephys-ibl-gui-conversion"
 version = "0.8.4"
 source = { editable = "." }
 dependencies = [
+    { name = "aind-diagnostics" },
     { name = "aind-mri-utils" },
     { name = "antspyx" },
     { name = "numcodecs", version = "0.13.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
@@ -86,6 +100,7 @@ types = [
 
 [package.metadata]
 requires-dist = [
+    { name = "aind-diagnostics", specifier = ">=0.2.0" },
     { name = "aind-mri-utils" },
     { name = "antspyx", specifier = ">=0.6.3" },
     { name = "numcodecs", specifier = ">=0.13.1" },

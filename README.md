@@ -232,6 +232,11 @@ will work with any IBL GUI consumer.
 
 ## Development
 
+Conversion-plan validation failures carry a `diagnostic_report` dictionary on
+their exception, using the shared `aind-diagnostics` format. It includes the
+failed expectation, observed evidence, affected inputs, and a suggested next
+step. See the [diagnostic contract](docs/diagnostics.md) for integration details.
+
 See [CONTRIBUTING.md](CONTRIBUTING.md) for developer setup, checks, and
 repository conventions. Coding agents should also read [AGENTS.md](AGENTS.md).
 

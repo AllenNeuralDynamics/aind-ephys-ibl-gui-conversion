@@ -39,6 +39,11 @@ Always use `uv run` to execute commands, `uv add` to add dependencies, and `uv s
 
 ## Architecture
 
+New validation checks must follow the [diagnostic contract](docs/diagnostics.md):
+record the expectation, observed evidence, affected input and a justified next
+step at the check site. Register conversion findings and their prerequisites
+in `plan_diagnostics.py`; do not leave the trigger to interpret error codes.
+
 Before changing channel metadata, shank attribution, array ordering, metric
 filenames, or output directories, read
 [the ephys collection and geometry contract](docs/shank_channel_metadata_spec.md).

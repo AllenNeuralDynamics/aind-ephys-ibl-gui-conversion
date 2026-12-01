@@ -108,11 +108,28 @@ def _finding(
     *,
     record: str | None = None,
     detail: str | None = None,
+    error: dict[str, str] | None = None,
 ) -> None:
     """Retain diagnostic evidence without dropping its source record."""
-    inventory["findings"].append(
-        dict(code=code, asset=asset, path=path, record=record, detail=detail)
+    finding: dict[str, Any] = dict(
+        code=code, asset=asset, path=path, record=record, detail=detail
     )
+    if error is not None:
+        finding["error"] = error
+    inventory["findings"].append(finding)
+
+
+def _error_evidence(exc: Exception) -> dict[str, str]:
+    """Retain service codes without copying URLs, headers or credentials."""
+    observed = dict(type=type(exc).__name__)
+    response = getattr(exc, "response", None)
+    if isinstance(response, dict) and isinstance(response.get("Error"), dict):
+        code = response["Error"].get("Code")
+        if isinstance(code, str) and re.fullmatch(
+            r"[A-Za-z0-9_.-]{1,100}", code
+        ):
+            observed["service_code"] = code
+    return observed
 
 
 def _read(
@@ -133,13 +150,14 @@ def _read(
         if not optional:
             _finding(inventory, "missing_metadata", asset, path)
     except Exception as exc:
-        # Remote errors may expose credentials. Persist only their type.
+        # Remote exception strings may contain credentials; retain safe fields.
         _finding(
             inventory,
             "unreadable_metadata",
             asset,
             path,
             detail=type(exc).__name__,
+            error=_error_evidence(exc),
         )
     return None
 
@@ -213,6 +231,7 @@ def _compressed(
                 asset,
                 f"{base}/{name}",
                 detail=type(exc).__name__,
+                error=_error_evidence(exc),
             )
 
 
@@ -683,6 +702,7 @@ def build_inventory(
                     key,
                     ".",
                     detail=type(exc).__name__,
+                    error=_error_evidence(exc),
                 )
         if len(inventory["findings"]) != before:
             asset["metadata_status"] = "incomplete"
