@@ -71,7 +71,10 @@ def _reference(record: Row) -> Row:
 
 
 def _main_recording(
-    plan: Row, candidates: list[Row], override: str | None
+    plan: Row,
+    candidates: list[Row],
+    override: str | None,
+    available: dict[str, list[str]],
 ) -> Row | None:
     """Choose the longest block before inspecting analyzer availability."""
     ranked = [
@@ -88,7 +91,7 @@ def _main_recording(
             return None
         return selected[0]
     if not candidates:
-        _issue(plan, "no_main_recording", "error")
+        _issue(plan, "no_main_recording", "error", **available)
         return None
     if len({r.get("stream") for r in candidates}) != 1:
         _issue(plan, "ambiguous_primary_stream", "error")
@@ -715,7 +718,7 @@ def _sorted_asset(plan: Row, inventory: Row, name: str | None) -> Row | None:
     return candidates[0]
 
 
-def _status(plan: Row) -> Row:
+def _status(plan: Row, inventory: Row) -> Row:
     """Keep a partial decision inspectable even when it cannot be executed."""
     levels = {f["severity"] for f in plan["findings"]}
     plan["status"] = (
@@ -725,6 +728,10 @@ def _status(plan: Row) -> Row:
         if "incomplete" in levels
         else "ready"
     )
+    from aind_ephys_ibl_gui_conversion.plan_diagnostics import diagnose_plan
+
+    plan["diagnostic_version"] = "1.0.0"
+    plan["diagnostics"] = [d.to_dict() for d in diagnose_plan(plan, inventory)]
     return copy.deepcopy(plan)
 
 
@@ -816,11 +823,11 @@ def build_conversion_plan(
     )
     asset = _sorted_asset(plan, scoped, sorted_recording)
     if asset is None:
-        return _status(plan)
+        return _status(plan, scoped)
     source_keys = set(asset.get("source_keys", []))
     if not source_keys and main_recording_id is None:
         _issue(plan, "main_source_asset_unknown", "error")
-        return _status(plan)
+        return _status(plan, scoped)
     candidates = [
         r
         for r in scoped["recordings"]
@@ -828,9 +835,25 @@ def build_conversion_plan(
         and not (r.get("stream") or "").endswith("-LFP")
         and (not source_keys or r["asset"] in source_keys)
     ]
-    main = _main_recording(plan, candidates, main_recording_id)
+    available = dict(
+        available_recorded_collections=sorted(
+            {
+                _token(r.get("stream"))
+                for r in inventory["recordings"]
+                if r["asset"] in source_keys and _token(r.get("stream"))
+            }
+        ),
+        available_sorted_collections=sorted(
+            {
+                _token(r.get("stream"))
+                for r in inventory["sortings"]
+                if r["asset"] == asset["key"] and _token(r.get("stream"))
+            }
+        ),
+    )
+    main = _main_recording(plan, candidates, main_recording_id, available)
     if main is None:
-        return _status(plan)
+        return _status(plan, scoped)
     plan["main_recording"] = dict(
         **_reference(main),
         experiment=main.get("experiment"),
@@ -888,4 +911,4 @@ def build_conversion_plan(
         {c["id"]: c for c in scoped["channel_configurations"]},
         surface_keys,
     )
-    return _status(plan)
+    return _status(plan, scoped)

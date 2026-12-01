@@ -171,6 +171,15 @@ def validate_execution_plan(plan: Row, inventory: Row) -> None:
         or not plan["main_recording"]
         or not plan["analyzers"]
     ):
+        if plan.get("diagnostics"):
+            from aind_ephys_ibl_gui_conversion.diagnostics import (
+                DiagnosticError,
+            )
+            from aind_ephys_ibl_gui_conversion.plan_diagnostics import (
+                plan_report,
+            )
+
+            raise DiagnosticError(plan_report(plan))
         raise ValueError(f"Conversion plan cannot execute: {unresolved}")
     families = {f["id"]: f for f in plan["sorting_families"]}
     family = families[plan["sorting_family"]]
