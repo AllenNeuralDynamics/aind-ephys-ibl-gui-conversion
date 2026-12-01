@@ -3,16 +3,11 @@
 import ast
 import gzip
 import json
-from dataclasses import replace
 from pathlib import Path
 
-import pytest
+from aind_diagnostics import Diagnostic, DiagnosticReport
 
 from aind_ephys_ibl_gui_conversion.conversion_plan import build_conversion_plan
-from aind_ephys_ibl_gui_conversion.diagnostics import (
-    Diagnostic,
-    DiagnosticReport,
-)
 from aind_ephys_ibl_gui_conversion.inventory import build_inventory
 from aind_ephys_ibl_gui_conversion.plan_diagnostics import (
     PLAN_CHECKS,
@@ -23,104 +18,27 @@ from aind_ephys_ibl_gui_conversion.plan_diagnostics import (
 from .test_inventory import sources
 
 
-def _diagnostic(**kwargs):
-    return Diagnostic(
-        code="example.required_input",
-        message="The required input could not be read.",
-        expected="Readable input metadata.",
+def test_saved_plan_preserves_producer_ids_and_causes():
+    root = Diagnostic(
+        id="legacy-root",
+        code="input.unknown",
+        message="Input inspection failed.",
+        expected="A readable input.",
         observed={"error_type": "PermissionError"},
-        next_step="Check the worker's access to the selected asset.",
-        **kwargs,
+        next_step="Check input access.",
+        outcome="unknown",
     )
-
-
-def test_grouped_roots_preserve_every_location_and_hide_cascades():
-    roots = tuple(
-        _diagnostic(subject={"collection": f"ProbeA-{i}"}) for i in range(12)
-    )
-    consequence = replace(
-        _diagnostic(),
-        code="example.selection_blocked",
-        message="Selection could not run.",
-        outcome="blocked",
-        caused_by=tuple(d.id for d in roots),
-    )
-    report = DiagnosticReport((*roots, consequence))
-    text = report.render()
-    assert text.count("The required input could not be read.") == 1
-    assert "Affected (12)" in text
-    assert "7 more" in text
-    assert "Selection could not run" not in text
-    assert len(report.to_dict()["diagnostics"]) == 13
-    restored = DiagnosticReport(
-        tuple(
-            Diagnostic(**{k: v for k, v in item.items() if k != "id"})
-            for item in json.loads(json.dumps(report.to_dict()))["diagnostics"]
-        )
-    )
-    assert restored.render() == text
-
-
-@pytest.mark.parametrize("defect", ["missing", "cycle", "duplicate"])
-def test_broken_cause_graph_cannot_silently_hide_errors(defect):
-    root = _diagnostic()
-    if defect == "duplicate":
-        entries = (root, root)
-    else:
-        entries = (
-            replace(
-                root, caused_by=(root.id if defect == "cycle" else "absent",)
-            ),
-        )
-    with pytest.raises(ValueError):
-        DiagnosticReport(entries)
-
-
-def test_nested_credentials_are_redacted_without_breaking_ids_or_json():
-    root = _diagnostic(subject={"path": "https://host/object?token=secret"})
-    child = replace(
-        _diagnostic(),
-        code="example.blocked",
+    child = root.updated(
+        id="legacy-blocked",
+        code="selection.blocked",
         caused_by=(root.id,),
         outcome="blocked",
     )
-    encoded = DiagnosticReport((root, child)).to_dict()
-    assert "token=secret" not in json.dumps(encoded)
-    restored = DiagnosticReport(
-        tuple(
-            Diagnostic(**{k: v for k, v in item.items() if k != "id"})
-            for item in encoded["diagnostics"]
-        )
+    expected = DiagnosticReport(diagnostics=(root, child)).to_dict()
+    assert (
+        plan_report({"diagnostics": expected["diagnostics"]}).to_dict()
+        == expected
     )
-    assert restored.diagnostics[0].id == root.id
-    assert restored.diagnostics[1].caused_by == child.caused_by
-
-
-def test_errors_precede_warnings_and_annotation_locations_remain_visible():
-    warning = replace(
-        _diagnostic(subject={"collection": "ProbeA"}), severity="warning"
-    )
-    error = _diagnostic(
-        subject={
-            "path": "annotations.json",
-            "layer": "Track1",
-            "column": "histology_track_id",
-        }
-    )
-    text = DiagnosticReport((warning, error)).render()
-    assert text.index("annotations.json") < text.index("Affected (1): ProbeA")
-    assert "Track1" in text
-    assert "histology_track_id" in text
-
-
-def test_large_report_has_bounded_summary_and_complete_evidence():
-    entries = tuple(
-        replace(_diagnostic(), observed={"detail": str(i) * 1000})
-        for i in range(100)
-    )
-    report = DiagnosticReport(entries).to_dict()
-    assert len(report["summary"]) <= 12000
-    assert len(report["diagnostics"]) == 100
 
 
 def test_every_planner_check_has_a_diagnostic_contract():

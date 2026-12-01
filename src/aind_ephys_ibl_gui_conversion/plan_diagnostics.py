@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
 from typing import Any
 
-from aind_ephys_ibl_gui_conversion.diagnostics import (
+from aind_diagnostics import (
     Diagnostic,
     DiagnosticReport,
 )
@@ -424,8 +423,7 @@ def diagnose_plan(
             for cause in by_check.get(prerequisite, [])
         ]
         diagnostics.append(
-            replace(
-                diagnostic,
+            diagnostic.updated(
                 caused_by=tuple(d.id for d in causes),
                 outcome="blocked" if causes else diagnostic.outcome,
                 message=(
@@ -472,8 +470,8 @@ def _analyzer_evidence(
 def plan_report(plan: dict[str, Any]) -> DiagnosticReport:
     """Recover typed diagnostics from a saved plan without rerunning checks."""
     return DiagnosticReport(
-        tuple(
-            Diagnostic(**{k: v for k, v in item.items() if k != "id"})
+        diagnostics=tuple(
+            Diagnostic.model_validate(item)
             for item in plan.get("diagnostics", [])
         )
     )

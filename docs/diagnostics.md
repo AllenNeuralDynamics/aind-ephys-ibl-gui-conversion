@@ -7,7 +7,7 @@ explanations without implementing recording rules.
 
 ## Diagnostic contract
 
-`diagnostics.Diagnostic` represents one unmet expectation. Its stable code
+`aind_diagnostics.Diagnostic` represents one unmet expectation. Its stable code
 identifies the check; its ID identifies that check's subject and evidence.
 The message explains the problem, `expected` states the requirement, and
 `observed` retains structured values. `subject` identifies the affected
@@ -96,9 +96,14 @@ explanation. It reads full reports with a 2 MiB limit, keeps the bounded summary
 and facts if detailed evidence is unavailable, and can read coverage directly
 from failed legacy computations. Signed download URLs are never persisted.
 
-Capsules share a small mirrored transport module, with an AST equality test
-when both checkouts are available. That module contains no domain checks or
-scientific imports. Unexpected exceptions retain their original cause chain
+The portable Pydantic models, graph validation and text rendering live in
+[aind-diagnostics](https://github.com/AllenNeuralDynamics/aind-diagnostics).
+The converter retains its `diagnostics` import path as a compatibility re-export.
+Local failure artifacts and exception presentation live in
+`aind-code-ocean-pipeline-utils[diagnostics]`; bounded remote retrieval and
+structured outcome propagation live in `aind-codeocean-dispatch[diagnostics]`.
+These Code Ocean packages are not dependencies of the scientific libraries.
+The capsules contain only runtime wiring and domain-specific summary adapters. Unexpected exceptions retain their original cause chain
 and traceback, with an execution diagnostic asking for investigation rather
 than attributing the failure to the data. Failure reporting must never mask
 the original exception when an artifact is malformed or cannot be written.

@@ -172,9 +172,10 @@ def validate_execution_plan(plan: Row, inventory: Row) -> None:
         or not plan["analyzers"]
     ):
         if plan.get("diagnostics"):
-            from aind_ephys_ibl_gui_conversion.diagnostics import (
+            from aind_diagnostics import (
                 DiagnosticError,
             )
+
             from aind_ephys_ibl_gui_conversion.plan_diagnostics import (
                 plan_report,
             )

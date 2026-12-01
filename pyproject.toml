@@ -31,6 +31,7 @@ dependencies = [
     "spikeinterface[metrics]>=0.104,<0.106",
     "numcodecs>=0.13.1",
     "zarr>=2.18,<3",
+    "aind-diagnostics>=0.1.0,<1",
 ]
 
 [project.urls]
