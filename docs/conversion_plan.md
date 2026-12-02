@@ -215,8 +215,10 @@ block shorter than the window fails; another block never takes its place.
 Both consumers use the resulting canonical channel table. An explicit main
 override remains main even when another QC block is longer. Execution uses the
 roles saved in the plan. Previously saved `unknown` roles stay unknown; rebuild
-those plans to apply the non-main surface presumption. Surface-only coherence
-still fails when no eligible surface block remains.
+those plans to apply the non-main surface presumption. When only main blocks
+remain, surface-only correlation and coherency are optional and are omitted
+with a warning; other alignment outputs continue. Unresolved roles still
+require a decision. See [QC availability](continuous_metric_pipeline.md).
 
 Units receive unique dense output rows across analyzers. `clusters.metrics.csv`
 retains `source_unit_id`, `analyzer_id`, and `analyzer_group` alongside the dense

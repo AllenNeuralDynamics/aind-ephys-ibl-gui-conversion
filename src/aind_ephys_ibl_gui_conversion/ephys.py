@@ -17,6 +17,9 @@ if TYPE_CHECKING:
 import scipy.fft
 
 from aind_ephys_ibl_gui_conversion.activity import raw_activity
+from aind_ephys_ibl_gui_conversion.coherence_policy import (
+    coherence_block_status,
+)
 from aind_ephys_ibl_gui_conversion.io import (
     _assemble_and_save_stream,
     _save_channel_metadata,
@@ -303,7 +306,10 @@ def extract_continuous(
         assumption is not required.
     coherence_block_source : {"all", "main", "surface"}
         Block provenance used to aggregate correlation and coherency. Other
-        metrics and channel metadata continue to use all blocks.
+        metrics and channel metadata continue to use all blocks. For known
+        main-only data, ``"surface"`` omits these optional matrices with a
+        warning and records the omission in method metadata. It does not
+        substitute main data. Unresolved roles remain errors.
     execution : PlannedExtraction or None
         Prevalidated saved decisions and mounted inputs; bypasses discovery.
     extra_metrics : tuple[WindowMetric, ...] or None
@@ -345,20 +351,27 @@ def extract_continuous(
             rms_window_duration,
         )
 
-    if coherence_block_source != "all":
-        missing = [
-            stream.probe_name
-            for stream in streams
-            if not any(
-                block_source(block, main_recording_min_secs)
-                == coherence_block_source
-                for block in stream.blocks
-            )
-        ]
-        if missing:
+    for stream in streams:
+        status = coherence_block_status(
+            coherence_block_source,
+            (block_source(b, main_recording_min_secs) for b in stream.blocks),
+        )
+        if status == "unavailable":
             raise ValueError(
                 f"coherence_block_source={coherence_block_source!r} has no "
-                f"matching blocks for stream(s): {', '.join(missing)}"
+                f"matching blocks for stream(s): {stream.probe_name}"
+            )
+        if status == "omitted":
+            logger.warning(
+                "Surface coherency omitted for %s: only main-recording "
+                "data is available. Other QC metrics and spike extraction "
+                "can continue.",
+                stream.probe_name,
+                extra={
+                    "event": "metrics.surface_coherency_omitted",
+                    "category": "data_warning",
+                    "collection": stream.probe_name,
+                },
             )
 
     # Divide FFT threads across pool workers to avoid oversubscription

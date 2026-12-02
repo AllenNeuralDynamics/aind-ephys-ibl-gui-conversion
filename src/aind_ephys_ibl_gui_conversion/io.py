@@ -14,6 +14,9 @@ import spikeinterface as si
 from aind_ephys_ibl_gui_conversion.channel_metadata import (
     build_channel_table,
 )
+from aind_ephys_ibl_gui_conversion.coherence_policy import (
+    coherence_block_status,
+)
 from aind_ephys_ibl_gui_conversion.metric_context import metadata_array
 from aind_ephys_ibl_gui_conversion.metric_extensions import (
     MetricBlockResult,
@@ -22,11 +25,13 @@ from aind_ephys_ibl_gui_conversion.metric_extensions import (
     validate_metrics,
 )
 from aind_ephys_ibl_gui_conversion.metrics import (
+    COHERENCE_BANDS,
     CoherenceBlockSource,
     _assemble_blockwise_coherence,
     _build_channel_maps,
     _build_row_channels_metadata,
     _compute_all_metrics,
+    block_source,
 )
 from aind_ephys_ibl_gui_conversion.recording_utils import (
     _stream_matches,
@@ -349,6 +354,12 @@ def _save_spectral_outputs(
     Shank-suffixed files are compatibility views sliced from those full
     matrices using ``row_channels.json``.
     """
+    omitted = (
+        coherence_block_status(
+            coherence_block_source, (block_source(r.block) for r in results)
+        )
+        == "omitted"
+    )
     if len(results) > 1:
         assembled = _assemble_blockwise_coherence(
             results,
@@ -370,7 +381,7 @@ def _save_spectral_outputs(
         )
         correlation = assembled["correlation"]
         coherency = assembled["coherency"]
-        channel_blocks = None
+        channel_blocks = assembled["channel_blocks"] if omitted else None
         channel_table, block_maps, _ = _build_channel_maps(results)
         row_channels = _build_row_channels_metadata(
             results, block_maps, channel_table
@@ -387,6 +398,15 @@ def _save_spectral_outputs(
 
     band_corr_folder = output_folder / "band_corr"
     band_corr_folder.mkdir(exist_ok=True)
+    if omitted:
+        # A rerun must not leave old matrices pretending surface QC ran.
+        bands = "|".join(re.escape(band) for band in COHERENCE_BANDS)
+        owned_matrix = re.compile(
+            rf"(?:{bands})(?:_shank\d+)?_(?:mean_corr|coherency)\.npy"
+        )
+        for stale in band_corr_folder.iterdir():
+            if owned_matrix.fullmatch(stale.name):
+                stale.unlink()
     _save_band_corr_matrices(
         band_corr_folder=band_corr_folder,
         correlation=correlation,
@@ -439,6 +459,7 @@ def _save_method_metadata(
     rms_window_interval: float,
     rms_window_duration: float,
     coherence_block_source: CoherenceBlockSource,
+    coherence: dict | None = None,
 ) -> None:
     """Save method metadata for forward compatibility.
 
@@ -461,6 +482,8 @@ def _save_method_metadata(
             "coherence_block_source": coherence_block_source,
         },
     }
+    if coherence is not None:
+        metadata["coherence"] = coherence
     path = output_folder / "_iblqc_metrics.method.json"
     with open(path, "w") as f:
         json.dump(metadata, f, indent=2)
@@ -569,11 +592,20 @@ def _assemble_and_save_stream(
         )
         _save_channel_metadata(output_folder, [main_result.block.recording])
 
+    roles = sorted({block_source(r.block) for r in results})
+    omitted = (
+        coherence_block_status(coherence_block_source, roles) == "omitted"
+    )
     _save_method_metadata(
         output_folder,
         rms_window_interval=rms_window_interval,
         rms_window_duration=rms_window_duration,
         coherence_block_source=coherence_block_source,
+        coherence={
+            "status": "omitted" if omitted else "computed",
+            "available_block_roles": roles,
+            "reason": "no_surface_blocks" if omitted else None,
+        },
     )
     _save_extra_metrics(output_folder, channel_table, results, extra_metrics)
 
