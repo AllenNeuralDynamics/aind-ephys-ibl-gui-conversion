@@ -62,7 +62,15 @@ def test_retained_main_is_chosen_by_duration_and_missing_shanks_remain_missing(
     assert len(plan["continuous_inputs"]) == 11
     assert all(r["selected"] for r in plan["continuous_inputs"])
     assert sum(r["role"] == "main" for r in plan["continuous_inputs"]) == 1
-    assert sum(r["role"] == "unknown" for r in plan["continuous_inputs"]) == 10
+    surfaces = [r for r in plan["continuous_inputs"] if r["role"] == "surface"]
+    assert len(surfaces) == 10
+    assert all(
+        r["role_evidence"] == "compatible_non_main_presumed_surface"
+        for r in surfaces
+    )
+    assert plan["policy"]["non_main_role"] == (
+        "compatible_non_main_presumed_surface"
+    )
 
 
 def test_retained_860083_unsplit_opto_sorting_is_executable():
@@ -94,6 +102,13 @@ def test_retained_860083_unsplit_opto_sorting_is_executable():
     assert plan["main_segment"]["sample_count"] == 125406059
     assert plan["acquisition_header_id"] is None
     assert len(plan["acquisition_recording_mapping"]["header_candidates"]) == 3
+    secondary = [r for r in plan["continuous_inputs"] if r["role"] != "main"]
+    assert len(secondary) == 2
+    assert all(r["selected"] and r["role"] == "surface" for r in secondary)
+    assert all(
+        r["role_evidence"] == "compatible_non_main_presumed_surface"
+        for r in secondary
+    )
 
 
 def test_split_stream_keeps_physical_shank_identity(inventory):
@@ -629,6 +644,7 @@ def test_an_explicit_surface_asset_is_not_a_main_candidate(inventory):
         r for r in plan["continuous_inputs"] if r["id"] == surface["id"]
     )
     assert entry["role"] == "surface"
+    assert entry["role_evidence"] == "explicit_surface_asset"
     assert entry["selected"]
 
 
@@ -742,6 +758,8 @@ def test_qc_does_not_merge_a_different_physical_probe(inventory):
     )
     assert entry["selected"] is False
     assert entry["exclusion_reason"] == "different_probe_identity"
+    assert entry["role"] == "unknown"
+    assert entry["role_evidence"] is None
 
 
 def test_unknown_source_assets_are_not_inferred_from_duration(inventory):
