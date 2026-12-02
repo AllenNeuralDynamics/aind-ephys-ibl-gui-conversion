@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING, TypeVar
 import spikeinterface as si
 import spikeinterface.extractors as se
 
+logger = logging.getLogger(__name__)
+
 if TYPE_CHECKING:
     from aind_ephys_ibl_gui_conversion.types import ProbeStream
 
@@ -144,7 +146,7 @@ def get_main_recording_from_list(
 ) -> si.BaseRecording:
     """Return the recording with the largest number of samples."""
     if len(recordings) > 1:
-        logging.warning(
+        logger.warning(
             "Multiple main recordings of "
             f"length {len(recordings)} found. "
             "Defaulting to selecting recording with "

@@ -53,6 +53,8 @@ from aind_ephys_ibl_gui_conversion.types import (
     ProbeStream,
 )
 
+logger = logging.getLogger(__name__)
+
 # Re-export for backward API compatibility
 __all__ = [
     "extract_continuous",
@@ -155,7 +157,7 @@ def _skip_short_blocks(
                 < int(window_duration * source.get_sampling_frequency())
                 for source in sources
             ):
-                logging.warning(
+                logger.warning(
                     "[FFT] Skipping %s block %s (%.3fs): shorter than "
                     "the %.3fs analysis window",
                     stream.stream_name,
@@ -191,7 +193,7 @@ def _load_legacy_streams(
     )
 
     if stream_to_use is not None:
-        logging.info(
+        logger.debug(
             f"[FFT] Stream filter active: only processing {stream_to_use}"
         )
 
@@ -216,7 +218,7 @@ def _load_legacy_streams(
         # Independent acquisitions need their own block count. Using the
         # main count requests nonexistent surface zarrs in 754372's session.
         if num_blocks_surface != num_blocks:
-            logging.info(
+            logger.debug(
                 f"[FFT] Surface-finding recording has "
                 f"{num_blocks_surface} block(s) vs {num_blocks} in the "
                 "main recording; using its own count"
@@ -317,14 +319,14 @@ def extract_continuous(
         raise ValueError(
             "coherence_block_source must be 'all', 'main', or 'surface'"
         )
-    logging.info("[FFT] Coherency blocks=%s", coherence_block_source)
+    logger.debug("[FFT] Coherency blocks=%s", coherence_block_source)
 
     # Enable multi-threaded wavpack decompression if available
     try:
         from wavpack_numcodecs import set_num_decoding_threads
 
         set_num_decoding_threads(num_parallel_jobs)
-        logging.info(
+        logger.debug(
             f"[FFT] WavPack decoding threads set to {num_parallel_jobs}"
         )
     except ImportError:
@@ -370,21 +372,33 @@ def extract_continuous(
         for stream in streams
         for ordinal, block in enumerate(stream.blocks)
     }
-    logging.info(
-        f"[FFT] Processing {len(streams)} stream(s), "
-        f"{total_blocks} block tasks "
-        f"with {num_parallel_jobs} workers"
+    logger.info(
+        "Processing %s stream(s), %s block tasks with %s workers",
+        len(streams),
+        total_blocks,
+        num_parallel_jobs,
+        extra={
+            "event": "metrics.started",
+            "stream_count": len(streams),
+            "block_count": total_blocks,
+            "worker_count": num_parallel_jobs,
+        },
     )
 
     def _process_block(block: ExperimentBlock) -> BlockMetrics:
         """Process one block: all metrics from sparse windows."""
         with scipy.fft.set_workers(fft_workers):
             block_start = datetime.now()
-            label = f"block[{block.block_index}]"
-            logging.info(
+            label = block_ids[id(block)]
+            logger.debug(
                 f"[FFT] {label}: starting "
                 f"({block.recording.get_duration():.0f}s, "
-                f"{block.recording.get_num_channels()} ch)"
+                f"{block.recording.get_num_channels()} ch)",
+                extra={
+                    "event": "block.started",
+                    "block_id": label,
+                    "block_index": block.block_index,
+                },
             )
 
             result = _compute_all_metrics(
@@ -398,8 +412,14 @@ def extract_continuous(
 
             total = (datetime.now() - block_start).total_seconds()
             n_win = len(result.timestamps)
-            logging.info(
-                f"[FFT] {label}: done ({n_win} windows, {total:.0f}s)"
+            logger.debug(
+                f"[FFT] {label}: done ({n_win} windows, {total:.0f}s)",
+                extra={
+                    "event": "block.completed",
+                    "block_id": label,
+                    "window_count": n_win,
+                    "duration_s": total,
+                },
             )
 
             return result
@@ -427,10 +447,16 @@ def extract_continuous(
                 try:
                     all_results.append((stream, future.result()))
                 except Exception:
-                    logging.exception(
+                    logger.debug(
                         f"[FFT] Block "
                         f"{stream.stream_name}[{block.block_index}]"
-                        f" failed"
+                        f" failed",
+                        exc_info=True,
+                        extra={
+                            "event": "block.failed",
+                            "stream": stream.stream_name,
+                            "block_index": block.block_index,
+                        },
                     )
                     raise
 
@@ -448,4 +474,8 @@ def extract_continuous(
         )
 
     total_elapsed = (datetime.now() - start).total_seconds()
-    logging.info(f"[FFT] All streams complete in {total_elapsed:.1f}s")
+    logger.info(
+        "All streams complete in %.1fs",
+        total_elapsed,
+        extra={"event": "metrics.completed", "duration_s": total_elapsed},
+    )

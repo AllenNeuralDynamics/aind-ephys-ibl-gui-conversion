@@ -40,6 +40,8 @@ from aind_ephys_ibl_gui_conversion.types import (
     ProbeStream,
 )
 
+logger = logging.getLogger(__name__)
+
 # ---------------------------------------------------------------------------
 # Recording loading
 # ---------------------------------------------------------------------------
@@ -155,7 +157,15 @@ def load_probe_streams(
         try:
             rec = si.read_zarr(zarr_path)
         except Exception:
-            logging.exception(f"[FFT] Failed to load zarr: {zarr_path}")
+            logger.debug(
+                "Failed to load zarr: %s",
+                zarr_path,
+                exc_info=True,
+                extra={
+                    "event": "recording.load_failed",
+                    "path": str(zarr_path),
+                },
+            )
             raise
         # Multi-segment recordings (e.g. an experiment with multiple
         # acquisition starts/stops) must be reduced to a single segment
@@ -163,7 +173,7 @@ def load_probe_streams(
         # alignment we keep the largest segment.
         if rec.get_num_segments() > 1:
             (rec,) = get_largest_segment_recordings([rec])
-            logging.info(
+            logger.info(
                 f"[FFT] Multi-segment recording {zarr_path.name} "
                 "reduced to largest segment"
             )
@@ -187,7 +197,7 @@ def load_probe_streams(
 
         for block_index in range(num_blocks):
             rec = loaded[(stream_name, block_index, False)]
-            logging.info(
+            logger.debug(
                 f"[FFT] Loaded stream {stream_name} "
                 f"block {block_index}: "
                 f"{rec.get_duration():.1f}s, "
@@ -198,7 +208,7 @@ def load_probe_streams(
             if is_1_0:
                 lfp_rec = loaded.get((stream_name, block_index, True))
                 if lfp_rec is not None:
-                    logging.info(
+                    logger.debug(
                         f"[FFT] Loaded 1.0 LFP stream "
                         f"{stream_name.replace('AP', 'LFP')} "
                         f"block {block_index}: "

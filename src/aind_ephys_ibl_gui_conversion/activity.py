@@ -35,6 +35,8 @@ from aind_ephys_ibl_gui_conversion.window_pipeline import (
     Product,
 )
 
+logger = logging.getLogger(__name__)
+
 
 @dataclass(frozen=True)
 class ActivityParams:
@@ -295,12 +297,20 @@ def raw_activity(
             raise ValueError(
                 "Activity snippet is too short for filter padding"
             )
-        logging.info(
+        logger.debug(
             "[Metrics] %s %s: %d snippets, %.3f analyzed seconds",
             name,
             context.block_id,
             len(plan.window_indices),
             len(plan.window_indices) * plan.seconds_per_window,
+            extra={
+                "event": "activity.sampled",
+                "metric": name,
+                "block_id": context.block_id,
+                "snippet_count": len(plan.window_indices),
+                "analyzed_s": len(plan.window_indices)
+                * plan.seconds_per_window,
+            },
         )
         return MetricDefinition(
             name,
