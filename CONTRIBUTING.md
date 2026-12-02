@@ -157,6 +157,12 @@ Open Ephys stream IDs follow
 
 ## Testing
 
+Changes to inventory, planning, recording roles or extraction must preserve the
+[real-session compatibility cases](tests/fixtures/real_sessions/README.md).
+They run in normal CI without Code Ocean access and assert established behavior
+rather than complete plan snapshots. Investigate changed expectations as
+possible regressions; do not update fixtures solely to match new code.
+
 - `tests/test_ephys.py` -- unit tests for stream parsing, segment selection,
   asset merging
 - `tests/test_fft_metrics.py` -- integration tests using synthetic
