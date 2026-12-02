@@ -340,6 +340,70 @@ def test_unknown_secondary_is_not_an_implicit_surface(planned):
     assert not planned[-1].exists()
 
 
+@pytest.mark.parametrize("short_surface", [False, True])
+def test_main_only_alignment_preserves_spikes_and_omits_surface_qc(
+    planned,
+    short_surface,
+    caplog,
+):
+    plan, _, _, _ = planned
+    plan["continuous_inputs"] = [
+        r
+        for r in plan["continuous_inputs"]
+        if r["id"] == "main" or (short_surface and r["id"] == "short")
+    ]
+    for reference in plan["continuous_inputs"]:
+        if reference["id"] == "short":
+            reference["role"] = "surface"
+    execution = _prepare(planned)
+    extract_spikes(Path("unused"), Path("unused"), execution=execution)
+    # First create ordinary matrices, then verify an omitted-QC rerun removes
+    # stale outputs rather than leaving them to be displayed as surface QC.
+    extract_continuous(
+        Path("unused"),
+        Path("unused"),
+        execution=execution,
+        coherence_block_source="all",
+        extra_metrics=(),
+        num_parallel_jobs=1,
+    )
+    output = execution.stream.output_folder
+    assert list((output / "band_corr").glob("*_coherency.npy"))
+    unrelated = output / "band_corr/custom_coherency.npy"
+    np.save(unrelated, np.ones((1, 1)))
+    extract_continuous(
+        Path("unused"),
+        Path("unused"),
+        execution=execution,
+        coherence_block_source="surface",
+        extra_metrics=(),
+        num_parallel_jobs=1,
+    )
+    assert np.load(output / "spikes.times.npy").size > 0
+    for name in (
+        "_iblqc_ephysTimeRmsAP.rms.npy",
+        "_iblqc_ephysTimeRmsLF.rms.npy",
+        "_iblqc_ephysSpectralDensityLF.power.npy",
+    ):
+        assert np.any(np.isfinite(np.load(output / name)))
+    assert list((output / "band_corr").glob("*_coherency.npy")) == [unrelated]
+    assert not list((output / "band_corr").glob("*_mean_corr.npy"))
+    method = json.loads((output / "_iblqc_metrics.method.json").read_text())
+    assert method["parameters"]["coherence_block_source"] == "surface"
+    assert method["coherence"] == {
+        "status": "omitted",
+        "available_block_roles": ["main"],
+        "reason": "no_surface_blocks",
+    }
+    blocks = json.loads((output / "band_corr/channel_blocks.json").read_text())
+    assert all(not b["used_for_coherence"] for b in blocks["blocks"])
+    assert any(
+        r.event == "metrics.surface_coherency_omitted"
+        for r in caplog.records
+        if hasattr(r, "event")
+    )
+
+
 def test_presumed_surface_roles_reach_coherency_extraction(planned):
     from aind_ephys_ibl_gui_conversion.conversion_plan import (
         _continuous_inputs,

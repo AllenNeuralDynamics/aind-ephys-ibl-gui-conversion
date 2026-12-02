@@ -13,6 +13,9 @@ from aind_ephys_ibl_gui_conversion.channel_metadata import (
     depth_sorted_shank_rows,
     normalized_channel_groups,
 )
+from aind_ephys_ibl_gui_conversion.coherence_policy import (
+    coherence_block_status,
+)
 from aind_ephys_ibl_gui_conversion.metric_context import (
     BlockContext,
     SourceContext,
@@ -586,7 +589,11 @@ def _assemble_blockwise_coherence(
         or block_source(result.block, main_recording_min_secs)
         == coherence_block_source
     }
-    if not coherence_result_ids:
+    selection = coherence_block_status(
+        coherence_block_source,
+        (block_source(r.block, main_recording_min_secs) for r in results),
+    )
+    if not coherence_result_ids and selection != "omitted":
         raise ValueError(
             f"no {coherence_block_source!r} blocks are available for coherency"
         )
@@ -594,7 +601,12 @@ def _assemble_blockwise_coherence(
     # Assemble full matrices with n_windows-weighted averaging for overlaps.
     combined_correlation = {}
     combined_coherency = {}
-    all_bands = {band for result in results for band in result.correlation}
+    all_bands = {
+        band
+        for result in results
+        if id(result) in coherence_result_ids
+        for band in result.correlation
+    }
     for band_name in all_bands:
         corr_mat = np.zeros(
             (total_n_channels, total_n_channels), dtype=np.float32

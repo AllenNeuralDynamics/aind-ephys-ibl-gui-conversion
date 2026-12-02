@@ -7,6 +7,9 @@ from pathlib import Path
 
 import pytest
 
+from aind_ephys_ibl_gui_conversion.coherence_policy import (
+    coherence_block_status,
+)
 from aind_ephys_ibl_gui_conversion.conversion_plan import build_conversion_plan
 from aind_ephys_ibl_gui_conversion.inventory import inventory_slice
 from aind_ephys_ibl_gui_conversion.planned_extraction import (
@@ -104,6 +107,9 @@ def test_real_session_keeps_main_surface_and_physical_shanks(
     assert len(mains) == 1
     assert len(surfaces) == expected_surface
     assert len(selected) == 1 + expected_surface
+    assert coherence_block_status(
+        "surface", (r["role"] for r in selected)
+    ) == ("available" if expected_surface else "omitted")
     # Surface-only coherency must have usable blocks in these workflows,
     # except the July 23 acquisition, which really has only a main block.
     assert all(

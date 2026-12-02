@@ -849,11 +849,22 @@ class TestMetricSupport:
             block["used_for_coherence"] for block in out["channel_blocks"]
         ] == [False, True]
 
-    def test_missing_requested_coherence_source_fails_clearly(self):
-        """A surface-only request cannot silently fall back to main data."""
+    def test_main_only_surface_qc_is_omitted_without_main_fallback(self):
+        """Missing surface QC leaves PSD available, without fake matrices."""
+        out = _assemble_blockwise_coherence(
+            [_disjoint_blocks()[0]], coherence_block_source="surface"
+        )
+        assert out["correlation"] == out["coherency"] == {}
+        assert np.all(np.isfinite(out["psd_power"]))
+        assert not any(b["used_for_coherence"] for b in out["channel_blocks"])
+
+    def test_unknown_requested_coherence_source_fails_clearly(self):
+        """Unresolved provenance cannot masquerade as known main-only data."""
+        block = _disjoint_blocks()[0]
+        block.block.source = "unknown"
         with pytest.raises(ValueError, match="no 'surface' blocks"):
             _assemble_blockwise_coherence(
-                [_disjoint_blocks()[0]],
+                [block],
                 coherence_block_source="surface",
             )
 

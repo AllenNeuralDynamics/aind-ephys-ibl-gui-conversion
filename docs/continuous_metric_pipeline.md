@@ -27,8 +27,20 @@ a shorter interval, subject to the window length.
 Blocks shorter than one analysis window are skipped with a warning before
 workers start. For NP1, both AP and paired LFP recordings must fit a full
 window. Skipped blocks contribute no metrics or channel coverage. A stream
-with no usable blocks raises an error, as does a requested main/surface
-coherency source with no remaining matching blocks.
+with no usable blocks raises an error. If surface-only coherency is requested
+and the usable blocks are all main recordings, conversion continues with a
+warning. Spikes, RMS, PSD, channel metadata and other metrics remain available;
+surface correlation and coherency matrices are omitted. Main recordings are
+not substituted for surface data. Requests with unresolved roles or a missing
+main source still fail.
+
+The existing `_iblqc_metrics.method.json` records `coherence.status: omitted`,
+`reason: no_surface_blocks`, and the available roles. `row_channels.json`
+still describes the channel table, while `channel_blocks.json` marks every
+block `used_for_coherence: false`. A rerun removes stale built-in correlation
+and coherency matrices from `band_corr/` when QC is omitted; unrelated files
+are retained. NI-DAQ-only experiments remain inventory observations and do
+not become ephys blocks or prevent alignment of the available probe data.
 
 Planned NP1 blocks retain the measured LFP start offset relative to AP. Their
 QC windows use the shared AP/LFP interval, and each source gets its own sample
