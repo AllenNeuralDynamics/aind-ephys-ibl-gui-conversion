@@ -130,8 +130,13 @@ shanks may vary across compatible blocks. Each input retains its own stream,
 segments, channel configuration, selection flag, and exclusion reason.
 
 The chosen block gets role `main`, with duration or override evidence. Other
-blocks retain role `unknown`. Only an explicitly supplied surface asset assigns
-the `surface` role; short duration alone never does. NP1 LFP inputs are paired
+compatible blocks are presumed to be surface recordings and get role `surface`,
+with `role_evidence: compatible_non_main_presumed_surface`. This preserves the
+default surface-only coherency workflow when several experiments share an
+asset. An explicitly supplied surface asset records
+`role_evidence: explicit_surface_asset` and remains excluded from main selection.
+Incompatible blocks remain excluded; this presumption does not bypass probe,
+geometry, sample-rate, or AP/LFP checks. NP1 LFP inputs are paired
 with AP blocks within the same source asset and experiment, with compatible
 segment durations. LFP blocks do not compete as main AP recordings.
 
@@ -174,7 +179,8 @@ they do not revalidate external storage contents.
 
 In the retained 858398 case, duration selects ProbeA experiment1 (5,634.26 s).
 Its two analyzers cover physical shanks 0 and 1, leaving 2 and 3 absent. The
-plan remains incomplete and keeps the ten shorter blocks' roles unknown.
+plan remains incomplete and presumes the ten compatible non-main blocks are surface
+recordings.
 The split ProbeB-2 stream instead has a complete main family on physical
 shank 1; its collection-local display index does not replace that identity.
 
@@ -207,9 +213,10 @@ sorted by inventory ID and segment index. Blocks shorter than one analysis windo
 excluded with their IDs and reasons recorded in the execution receipt. A main
 block shorter than the window fails; another block never takes its place.
 Both consumers use the resulting canonical channel table. An explicit main
-override remains main even when another QC block is longer. Unknown roles stay
-unknown, and a request for surface-only coherence fails without explicit surface
-blocks.
+override remains main even when another QC block is longer. Execution uses the
+roles saved in the plan. Previously saved `unknown` roles stay unknown; rebuild
+those plans to apply the non-main surface presumption. Surface-only coherence
+still fails when no eligible surface block remains.
 
 Units receive unique dense output rows across analyzers. `clusters.metrics.csv`
 retains `source_unit_id`, `analyzer_id`, and `analyzer_group` alongside the dense

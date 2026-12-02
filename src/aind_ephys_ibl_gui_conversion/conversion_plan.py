@@ -617,7 +617,7 @@ def _continuous_inputs(
     configs: dict[str, Row],
     surface_keys: set[str],
 ) -> None:
-    """List compatible QC blocks and preserve unknown acquisition roles."""
+    """List QC blocks, presuming compatible non-main blocks are surface."""
     main_contacts = _contacts(configs.get(main["channel_configuration"], {}))
     main_serials = {key[0] for key in main_contacts} if main_contacts else None
     inputs = []
@@ -662,7 +662,7 @@ def _continuous_inputs(
             "main"
             if recording["id"] == main["id"]
             else "surface"
-            if recording["asset"] in surface_keys
+            if recording["asset"] in surface_keys or reason is None
             else "unknown"
         )
         inputs.append(
@@ -680,6 +680,8 @@ def _continuous_inputs(
                 role_evidence=plan["main_recording"]["reason"]
                 if role == "main"
                 else "explicit_surface_asset"
+                if recording["asset"] in surface_keys
+                else "compatible_non_main_presumed_surface"
                 if role == "surface"
                 else None,
             )
@@ -801,7 +803,7 @@ def build_conversion_plan(
             duration="sum_segment_samples_over_rate",
             time_basis="segment_local",
             main_segment="longest_recorded_segment",
-            non_main_role="unknown",
+            non_main_role="compatible_non_main_presumed_surface",
             sorting="one_family_from_selected_block",
             qc="compatible_primary_blocks",
         ),

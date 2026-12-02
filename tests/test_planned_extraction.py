@@ -340,6 +340,45 @@ def test_unknown_secondary_is_not_an_implicit_surface(planned):
     assert not planned[-1].exists()
 
 
+def test_presumed_surface_roles_reach_coherency_extraction(planned):
+    from aind_ephys_ibl_gui_conversion.conversion_plan import (
+        _continuous_inputs,
+    )
+
+    plan, inventory, _, _ = planned
+    for recording in inventory["recordings"]:
+        recording["declared_segment_count"] = len(recording["segments"])
+    plan["inventory_digest"] = inventory_digest(inventory)
+    main = inventory["recordings"][0]
+    plan["main_recording"] = dict(main, reason="explicit_override")
+    _continuous_inputs(
+        plan,
+        inventory,
+        main,
+        {c["id"]: c for c in inventory["channel_configurations"]},
+        set(),
+    )
+    execution = _prepare(planned)
+    extract_continuous(
+        Path("unused"),
+        Path("unused"),
+        execution=execution,
+        coherence_block_source="surface",
+        extra_metrics=(),
+        num_parallel_jobs=1,
+    )
+    assert execution.stream.main_block.recording_id == "main"
+    assert [b.source for b in execution.stream.blocks] == ["main", "surface"]
+    output = execution.stream.output_folder
+    blocks = json.loads(
+        (output / "band_corr/channel_blocks.json").read_text()
+    )["blocks"]
+    assert [(b["label"], b["used_for_coherence"]) for b in blocks] == [
+        ("main", False),
+        ("surface", True),
+    ]
+
+
 def test_explicit_probe_shank_ids_survive_without_contact_prefixes():
     from aind_ephys_ibl_gui_conversion.channel_metadata import (
         normalized_channel_groups,
