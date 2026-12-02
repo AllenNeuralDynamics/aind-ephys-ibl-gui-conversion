@@ -24,6 +24,8 @@ from aind_ephys_ibl_gui_conversion.recording_utils import (
     _stream_to_probe_name,
 )
 
+logger = logging.getLogger(__name__)
+
 
 def _find_analyzer_folder(
     postprocessed_folder: Path,
@@ -216,7 +218,7 @@ def extract_spikes(  # noqa: C901
     probe_names = [_stream_to_probe_name(s) for s in neuropix_streams]
 
     if stream_to_use is not None:
-        logging.info(
+        logger.debug(
             "Stream name provided as parameter. Will only process "
             f"{stream_to_use}"
         )

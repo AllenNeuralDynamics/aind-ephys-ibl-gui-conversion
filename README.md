@@ -232,6 +232,13 @@ will work with any IBL GUI consumer.
 
 ## Development
 
+Library logs use named Python loggers such as
+`aind_ephys_ibl_gui_conversion.ephys`; the calling application controls handlers
+and verbosity. `INFO` reports stream-level milestones, while `DEBUG` includes
+recording loads, individual blocks and sampled-activity details. Warnings remain
+visible at `WARNING`. Exceptions propagate to the application for its final
+failure report; intermediate traceback context is available at `DEBUG`.
+
 Conversion-plan validation failures carry a `diagnostic_report` dictionary on
 their exception, using the shared `aind-diagnostics` format. It includes the
 failed expectation, observed evidence, affected inputs, and a suggested next

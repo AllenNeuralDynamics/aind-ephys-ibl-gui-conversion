@@ -35,6 +35,8 @@ from aind_ephys_ibl_gui_conversion.types import (
     ProbeStream,
 )
 
+logger = logging.getLogger(__name__)
+
 Row = dict[str, Any]
 EXECUTION_FILENAME = "ephys_extraction.json"
 
@@ -339,8 +341,14 @@ def prepare_extraction(
     """Load planned paths and validate inputs before output starts."""
     validate_execution_plan(plan, inventory)
     for finding in plan["findings"]:
-        logging.warning(
-            "Planned extraction retains missing sorting coverage: %s", finding
+        logger.warning(
+            "Some recorded physical shanks have no sorting output: %s",
+            finding.get("physical_shanks", []),
+            extra={
+                "event": "sorting.coverage_incomplete",
+                "category": "data_warning",
+                "finding": finding,
+            },
         )
     if not np.isfinite(window_duration) or window_duration <= 0:
         raise ValueError("QC window must be finite and positive")
