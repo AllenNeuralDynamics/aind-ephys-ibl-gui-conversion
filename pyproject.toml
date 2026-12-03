@@ -17,7 +17,7 @@ authors = [
 ]
 classifiers = ["Programming Language :: Python :: 3"]
 readme = "README.md"
-version = "0.9.3"
+version = "0.9.4"
 
 dependencies = [
     "aind-mri-utils",
