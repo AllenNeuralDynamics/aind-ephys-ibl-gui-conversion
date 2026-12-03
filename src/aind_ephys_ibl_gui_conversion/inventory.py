@@ -202,6 +202,19 @@ def _headers(
                             path,
                         )
                     seen.add(name)
+                    channels = stream.get("channels")
+                    identifiers = (
+                        sorted(
+                            {
+                                c["identifier"]
+                                for c in channels
+                                if isinstance(c, dict)
+                                and isinstance(c.get("identifier"), str)
+                            }
+                        )
+                        if isinstance(channels, list)
+                        else []
+                    )
                     inventory["recorded_streams"].append(
                         dict(
                             id=_id(asset, path, f"{name}:{index}"),
@@ -213,6 +226,7 @@ def _headers(
                             stream=f"{node}#{name}",
                             channel_count=stream.get("num_channels"),
                             sampling_frequency=stream.get("sample_rate"),
+                            channel_identifiers=identifiers,
                         )
                     )
 
@@ -707,6 +721,9 @@ def build_inventory(
         if len(inventory["findings"]) != before:
             asset["metadata_status"] = "incomplete"
     _relationships(inventory)
+    from .inventory_diagnostics import attach_inventory_report
+
+    attach_inventory_report(inventory)
     inventory["metadata_complete"] = bool(inventory["assets"]) and all(
         a["metadata_status"] == "complete" for a in inventory["assets"]
     )
@@ -811,6 +828,9 @@ def inventory_slice(
     result["metadata_complete"] = bool(assets) and all(
         a["metadata_status"] == "complete" for a in assets
     )
+    from .inventory_diagnostics import attach_inventory_report
+
+    attach_inventory_report(result)
     return result
 
 
