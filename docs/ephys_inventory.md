@@ -25,6 +25,7 @@ Unsupported or unreadable metadata produces an incomplete source record.
 | `sortings` | Every analyzer, experiment/stream/recording/group identifiers, retained channels, segment lengths, unit count, channel-configuration reference, source experiment annotation and producer recording reference |
 | `relationships` | Candidate header memberships and sorting sources, evidence, and three-valued compatibility checks |
 | `findings` | Diagnostic code, source asset and relative metadata path, optional affected record ID and exception type |
+| `diagnostic_report` | Optional structured warning report and recording-coverage facts when declared probe streams have no matching compressed input |
 | `metadata_complete` | Whether all supplied assets could be inventoried without metadata-reading failures; false for no supplied assets |
 | `scope` | Present on worker slices; identifies the collection and sorted-recording scope |
 
@@ -69,6 +70,28 @@ not normalize groups across experiments. Acquisition roles stay unknown.
 Metadata completeness describes reading, not agreement or conversion readiness.
 An inventory can be complete and contain conflicting source candidates.
 Discovery logs counts and completeness; detailed findings remain in the JSON.
+
+### Declared streams and available recordings
+
+Open Ephys headers declare configured streams. They do not establish that
+samples were recorded. When a declared probe stream has no matching compressed
+recording, discovery saves an asset-level warning in `diagnostic_report`.
+Its evidence names the header paths, experiments and streams. Electrode
+identifiers distinguish probe declarations from auxiliary streams; older
+inventories can use their explicit Neuropixels stream names.
+
+The report marks recording coverage **unverified**, without claiming data was
+lost or never acquired. A stream-name change can also prevent a match. No
+automatic rename or association with a different collection is made. The
+next step is to inspect original acquisition files, names and upstream
+transformation logs. Available data remains usable for conversion.
+
+This report is separate from manifest viability, metadata-reading success,
+and conversion readiness. A run can convert every available collection and
+still have unverified recording coverage. The trigger repeats this distinction
+in its final console and saved summary. Worker slices rebuild the report from
+their own observations so warnings from unrelated assets do not leak into a
+collection. No signal data is read for this check.
 
 ## Access and handoffs
 
