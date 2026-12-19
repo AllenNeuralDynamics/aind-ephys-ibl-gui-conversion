@@ -29,6 +29,7 @@ from aind_ephys_ibl_gui_conversion.recording_timing import (
 
 
 def _stream_folder(header_path: str, stream: str) -> PurePosixPath:
+    """Resolve the continuous stream within its acquisition segment."""
     return (
         PurePosixPath(header_path).parent
         / "continuous"
