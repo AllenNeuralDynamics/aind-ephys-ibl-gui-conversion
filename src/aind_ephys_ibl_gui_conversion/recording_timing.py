@@ -9,11 +9,18 @@ from typing import Any
 from numcodecs import get_codec
 
 MAX_BOUNDARY_SKEW_S = 0.05
+MAX_TIMESTAMP_FIT_ERROR_S = 0.0005
 MAX_TIMESTAMP_CHUNK_BYTES = 8 * 1024 * 1024
 
 
 class _MissingBoundedReader(NotImplementedError):
     """The legacy metadata transport cannot read timestamp scalars."""
+
+
+def timestamp_sample_indices(count: int) -> list[int]:
+    """Select evenly spaced samples including both segment endpoints."""
+    last = count - 1
+    return sorted({0, last // 4, last // 2, 3 * last // 4, last})
 
 
 def _value(
@@ -91,15 +98,7 @@ def observe_timing(
             }
         if header.get("shape") != [count] or count < 2:
             raise ValueError("Timestamp and trace sample counts disagree")
-        indices = sorted(
-            {
-                0,
-                (count - 1) // 4,
-                (count - 1) // 2,
-                3 * (count - 1) // 4,
-                count - 1,
-            }
-        )
+        indices = timestamp_sample_indices(count)
         return {
             "status": "observed",
             "representation": "explicit_vector",
@@ -120,21 +119,25 @@ def observe_timing(
         return {"status": "invalid", "reason": type(exc).__name__}
 
 
-def _clock(segment: dict, rate: float) -> tuple[float, float]:
+def _clock(segment: dict, rate: float, stream: str) -> tuple[float, float]:
     """Check sampled timestamps against their own affine sample clock."""
     points = segment["timing"]["samples"]
     count = segment["sample_count"]
     first, last = points[0], points[-1]
     if first[0] != 0 or last[0] != count - 1 or count < 2:
-        raise ValueError("Timestamp endpoints do not cover the segment")
+        raise ValueError(f"{stream} timestamps do not cover the segment")
     step = (last[1] - first[1]) / (count - 1)
     if not math.isfinite(step) or step <= 0:
-        raise ValueError("Invalid timestamp clock")
-    if any(
-        not math.isfinite(t) or abs(t - (first[1] + i * step)) > 1 / rate
-        for i, t in points
-    ):
-        raise ValueError("Sampled timestamps are not affine")
+        raise ValueError(f"Invalid {stream} timestamp clock")
+    if any(not math.isfinite(t) for _, t in points):
+        raise ValueError(f"{stream} timestamps contain a nonfinite value")
+    deviation = max(abs(t - (first[1] + i * step)) for i, t in points)
+    if deviation > MAX_TIMESTAMP_FIT_ERROR_S:
+        raise ValueError(
+            f"Sampled {stream} timestamps differ from evenly spaced "
+            f"sample times by up to {deviation * 1e6:.1f} µs. "
+            f"The limit is {MAX_TIMESTAMP_FIT_ERROR_S * 1e6:.1f} µs."
+        )
     return first[1], step * rate
 
 
@@ -162,8 +165,8 @@ def validate_pair(ap: dict, lf: dict, ap_rate: float, lf_rate: float) -> dict:
                 "AP/LFP duration mismatch without timestamp evidence"
             )
         return {"evidence": "legacy_duration_agreement", "lfp_offset_s": 0.0}
-    ap_start, ap_scale = _clock(ap, ap_rate)
-    lf_start, lf_scale = _clock(lf, lf_rate)
+    ap_start, ap_scale = _clock(ap, ap_rate, "AP")
+    lf_start, lf_scale = _clock(lf, lf_rate, "LFP")
     ap_duration = ap["sample_count"] / ap_rate
     lf_duration = lf["sample_count"] / lf_rate
     offset = (lf_start - ap_start) / ap_scale

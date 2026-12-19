@@ -7,12 +7,21 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import probeinterface
 import pytest
 import spikeinterface as si
 from probeinterface import Probe
 
 from aind_ephys_ibl_gui_conversion import extract_continuous, extract_spikes
-from aind_ephys_ibl_gui_conversion.conversion_plan import inventory_digest
+from aind_ephys_ibl_gui_conversion.conversion_plan import (
+    _paired_lfp,
+    inventory_digest,
+)
+from aind_ephys_ibl_gui_conversion.inventory import (
+    LocalMetadataStore,
+    build_inventory,
+)
+from aind_ephys_ibl_gui_conversion.metrics import _compute_all_metrics
 from aind_ephys_ibl_gui_conversion.planned_extraction import (
     _live_geometry,
     prepare_extraction,
@@ -507,6 +516,102 @@ def test_paired_lfp_uses_exact_reference_and_own_rate(planned):
     assert block.is_1_0
     assert block.lfp_recording.get_sampling_frequency() == 2500
     assert block.lfp_recording.get_num_samples() == 12500
+
+
+def test_native_ap_lfp_discovery_and_extraction_share_timing(
+    planned, monkeypatch
+):
+    plan, inventory, roots, _ = planned
+    old_main = inventory["recordings"][0]
+    probe = si.read_zarr(roots["raw"] / old_main["path"]).get_probe()
+    monkeypatch.setattr(
+        probeinterface,
+        "has_neuropixels_probes",
+        lambda *_args, **_kwargs: True,
+    )
+    monkeypatch.setattr(
+        probeinterface,
+        "read_openephys_neuropixels",
+        lambda *_args, **_kwargs: Probe.from_dict(probe.to_dict()),
+    )
+    node = roots["raw"] / "ecephys" / "Record Node 101"
+    recording = node / "experiment1" / "recording1"
+    headers = []
+    for band, rate, count, start, value in (
+        ("AP", 30_000, 150_000, 20.0, 3),
+        ("LFP", 2_500, 12_476, 20.0096, 7),
+    ):
+        name = f"Neuropix-PXI-100.ProbeA-{band}"
+        folder = recording / "continuous" / name
+        folder.mkdir(parents=True)
+        np.full((count, 4), value, dtype="<i2").tofile(
+            folder / "continuous.dat"
+        )
+        np.save(folder / "sample_numbers.npy", np.arange(count, dtype="<i8"))
+        np.save(folder / "timestamps.npy", start + np.arange(count) / rate)
+        headers.append(
+            dict(
+                stream_name=name,
+                folder_name=name + "/",
+                num_channels=4,
+                sample_rate=rate,
+                channels=[
+                    dict(
+                        channel_name=f"CH{i + 1}",
+                        bit_volts=1.0,
+                        units="uV",
+                        identifier="neuropixels.electrode",
+                    )
+                    for i in range(4)
+                ],
+            )
+        )
+    (node / "settings.xml").write_text("<SETTINGS/>")
+    (recording / "structure.oebin").write_text(
+        json.dumps(dict(continuous=headers, events=[], spikes=[]))
+    )
+    native = build_inventory(
+        [(dict(key="raw", role="raw"), LocalMetadataStore(roots["raw"]))]
+    )
+    ap, lf = sorted(native["recordings"], key=lambda row: row["stream"])
+    pair, problem, timing = _paired_lfp(native, ap)
+    assert pair is lf
+    assert problem is None
+    assert timing["0"]["lfp_offset_s"] == pytest.approx(0.0096)
+    assert timing["0"]["overlap_end_s"] == pytest.approx(5.0)
+
+    inventory["recordings"] = [ap, lf]
+    inventory["channel_configurations"].extend(
+        native["channel_configurations"]
+    )
+    plan["main_recording"] = ap
+    plan["continuous_inputs"] = [
+        dict(ap, selected=True, role="main", paired_lfp=lf, lfp_timing=timing)
+    ]
+    plan["inventory_digest"] = inventory_digest(inventory)
+    block = _prepare(planned).stream.main_block
+    assert block.lfp_timing == timing["0"]
+    assert block.recording.get_traces(end_frame=1).tolist() == [[3] * 4]
+    assert block.lfp_recording.get_traces(end_frame=1).tolist() == [[7] * 4]
+    metrics = _compute_all_metrics(block, window_duration=1.0)
+    context = metrics.metric_context
+    assert context.ap.window_starts[0] / 30_000 == pytest.approx(
+        0.0096, abs=1 / 30_000
+    )
+    assert context.lfp.window_starts[0] == 0
+    assert metrics.timestamps[0] - 0.5 == pytest.approx(
+        timing["0"]["overlap_start_s"]
+    )
+    assert np.all(metrics.timestamps + 0.5 <= timing["0"]["overlap_end_s"])
+
+    timestamps = roots["raw"] / lf["segments"][0]["timing"]["path"]
+    timestamps.unlink()
+    with pytest.raises(ValueError, match="Live timestamp metadata changed"):
+        _prepare(planned)
+    lf["segments"][0]["timing"] = dict(status="unavailable")
+    assert _paired_lfp(native, ap)[1] == "native_lfp_timestamps_unverified"
+    lf["segments"][0]["metadata_path"] = "other/structure.oebin"
+    assert _paired_lfp(native, ap)[1] == "lfp_acquisition_segment_mismatch"
 
 
 def test_timestamp_pair_preserves_ap_origin_and_revalidates_evidence(planned):

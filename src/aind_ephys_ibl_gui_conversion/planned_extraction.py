@@ -20,13 +20,11 @@ from aind_ephys_ibl_gui_conversion.conversion_plan import (
 )
 from aind_ephys_ibl_gui_conversion.inventory import (
     LocalMetadataStore,
+    observe_recording_timing,
     write_inventory,
 )
 from aind_ephys_ibl_gui_conversion.probe_metadata import probe_metadata
-from aind_ephys_ibl_gui_conversion.recording_timing import (
-    observe_timing,
-    validate_pair,
-)
+from aind_ephys_ibl_gui_conversion.recording_timing import validate_pair
 from aind_ephys_ibl_gui_conversion.recording_utils import _stream_matches
 from aind_ephys_ibl_gui_conversion.spikes import _load_analyzer
 from aind_ephys_ibl_gui_conversion.types import (
@@ -62,7 +60,11 @@ def _live_geometry(obj: Any) -> Row:
         ) or {}
         annotations = source.get("annotations") or {}
     else:
-        annotations = dict(probes_info=obj.get_annotation("probes_info"))
+        annotations = (
+            dict(probes_info=obj.get_annotation("probes_info"))
+            if "probes_info" in obj.get_annotation_keys()
+            else {}
+        )
     return dict(probes=probe_metadata(group, annotations))
 
 
@@ -134,6 +136,23 @@ def _observed(reference: Row, rows: dict[str, Row]) -> Row:
     return row
 
 
+def _open_recording(
+    reference: Row, observed: Row, roots: dict[str, Path]
+) -> Any:
+    """Open only the planned recording and preserve its source sample clock."""
+    path = resolve_reference(reference, roots)
+    if observed.get("format") == "open_ephys":
+        from spikeinterface.extractors import read_openephys
+
+        return read_openephys(
+            path,
+            experiment_name=observed["experiment"],
+            stream_name=observed["stream"],
+            load_sync_timestamps=False,
+        )
+    return si.read_zarr(path)
+
+
 def _validate_saved_timing(
     reference: Row, observed: Row, roots: dict[str, Path]
 ) -> None:
@@ -143,13 +162,7 @@ def _validate_saved_timing(
         saved = segment.get("timing")
         if saved is None or saved.get("status") != "observed":
             continue
-        current = observe_timing(
-            store,
-            reference["path"],
-            segment["index"],
-            segment["sample_count"],
-            observed["sampling_frequency"],
-        )
+        current = observe_recording_timing(store, observed, segment)
         if current != saved:
             raise ValueError(
                 f"Live timestamp metadata changed: {observed['id']}"
@@ -369,15 +382,16 @@ def prepare_extraction(
     skipped: list[Row] = []
     for reference in selected:
         observed = _observed(reference, records)
-        recording = si.read_zarr(resolve_reference(reference, roots))
+        recording = _open_recording(reference, observed, roots)
         _validate_live(recording, observed, configs)
         _validate_saved_timing(reference, observed, roots)
         lfp = None
         if reference["paired_lfp"] is not None:
             lfp_ref = reference["paired_lfp"]
-            lfp = si.read_zarr(resolve_reference(lfp_ref, roots))
-            _validate_live(lfp, _observed(lfp_ref, records), configs)
-            _validate_saved_timing(lfp_ref, _observed(lfp_ref, records), roots)
+            lf_observed = _observed(lfp_ref, records)
+            lfp = _open_recording(lfp_ref, lf_observed, roots)
+            _validate_live(lfp, lf_observed, configs)
+            _validate_saved_timing(lfp_ref, lf_observed, roots)
             if _geometry_in_channel_order(
                 _live_geometry(recording), recording.get_num_channels()
             ) != _geometry_in_channel_order(

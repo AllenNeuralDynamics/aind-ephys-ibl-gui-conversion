@@ -402,6 +402,27 @@ def _validate_acquisition_mapping(
     headers = [
         h for h in inventory["recorded_streams"] if h["id"] in header_ids
     ]
+    if (
+        main.get("format") == "open_ephys"
+        and plan.get("main_segment") is not None
+    ):
+        index = plan["main_segment"]["raw_segment_index"]
+        path = main["segments"][index]["metadata_path"]
+        headers = [h for h in headers if h["metadata_path"] == path]
+        if len(headers) == 1:
+            header = headers[0]
+            plan["acquisition_header_id"] = header["id"]
+            plan["acquisition_recording_mapping"] = dict(
+                header_id=header["id"],
+                acquisition_recording=header["recording"],
+                sorting_recording=family.get("recording"),
+                raw_segment_index=index,
+                analyzer_segment_index=plan["main_segment"][
+                    "analyzer_segment_index"
+                ],
+                evidence="native_open_ephys_header",
+            )
+            return
     if _retained_multisegment_mapping(plan, inventory, main, family, headers):
         return
     # The dispatcher labels split Zarr segments recording1, recording2, ...
@@ -413,15 +434,23 @@ def _validate_acquisition_mapping(
         and len(main["segments"]) == 1
         and plan.get("main_segment") is not None
     )
+    retained_single = (
+        single
+        and plan["main_segment"]["evidence"] == "retained_preprocessing_source"
+    )
     matching = (
         headers
         if single
         else [h for h in headers if h["recording"] == family.get("recording")]
     )
     if (
-        family.get("recording") in (None, "recording")
+        (
+            family.get("recording") in (None, "recording")
+            and not retained_single
+        )
         or plan.get("main_segment") is None
         or not headers
+        or not matching
         or len(matching) > 1
         or (
             len(headers) > 1
@@ -431,9 +460,15 @@ def _validate_acquisition_mapping(
             )
         )
     ):
-        _issue(plan, "acquisition_recording_mapping_unverified", "incomplete")
-    elif not matching:
-        _issue(plan, "acquisition_recording_mapping_unverified", "incomplete")
+        _issue(
+            plan,
+            "acquisition_recording_mapping_unverified",
+            "incomplete",
+            sorting_recording=family.get("recording"),
+            acquisition_headers=[h["metadata_path"] for h in headers],
+            raw_segment_count=len(main["segments"]),
+            main_segment=plan.get("main_segment"),
+        )
     else:
         header = matching[0]
         if any(
@@ -458,9 +493,7 @@ def _validate_acquisition_mapping(
                     "analyzer_segment_index"
                 ],
                 evidence="retained_preprocessing_source_and_unique_header"
-                if single
-                and plan["main_segment"]["evidence"]
-                == "retained_preprocessing_source"
+                if retained_single
                 else "unique_header_for_single_raw_segment"
                 if single
                 else "matching_recording_name",
@@ -591,12 +624,26 @@ def _paired_lfp(
     paired = pairs[0]
     if len(paired["segments"]) != len(recording["segments"]):
         return paired, "lfp_segment_mismatch", {}
+    native = recording.get("format") == "open_ephys"
+    if native and (
+        paired.get("format") != "open_ephys"
+        or [s["metadata_path"] for s in recording["segments"]]
+        != [s["metadata_path"] for s in paired["segments"]]
+    ):
+        return paired, "lfp_acquisition_segment_mismatch", {}
     timing = {}
     for index, (ap, lf) in enumerate(
         zip(recording["segments"], paired["segments"])
     ):
         if indices is not None and index not in indices:
             continue
+        if native and any(
+            s.get("timing", {}).get("status") != "observed" for s in (ap, lf)
+        ):
+            timing[str(index)] = dict(
+                ap=ap.get("timing"), lfp=lf.get("timing")
+            )
+            return paired, "native_lfp_timestamps_unverified", timing
         try:
             timing[str(index)] = validate_pair(
                 ap,
@@ -694,6 +741,10 @@ def _continuous_inputs(
                 recording_id=recording["id"],
                 reason=reason,
                 timing_details=pair_timing if pair_problem else None,
+                ap_recording_path=recording["path"],
+                lfp_recording_path=paired["path"]
+                if paired is not None
+                else None,
             )
     plan["continuous_inputs"] = inputs
 

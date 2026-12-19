@@ -484,6 +484,37 @@ def test_single_acquisition_header_can_have_a_different_recording_name(
     )
 
 
+def test_retained_source_maps_generic_sorting_label_to_unique_header(
+    inventory,
+):
+    main = _recording(inventory, 1)
+    for analyzer in inventory["sortings"]:
+        if (
+            analyzer["stream"] != STREAM
+            or analyzer["experiment"] != "experiment1"
+        ):
+            continue
+        analyzer["recording"] = "recording"
+        analyzer["preprocessing_source"] = {
+            "status": "observed",
+            "folder_path": "../data/raw/" + main["path"],
+            "segment_indices": None,
+        }
+        link = next(
+            link
+            for link in inventory["relationships"]
+            if link["kind"] == "sorting_source"
+            and link["source"] == analyzer["id"]
+        )
+        link["checks"][main["id"]]["preprocessing_source_path"] = True
+
+    plan = _plan(inventory)
+    assert _codes(plan) == {"main_shanks_without_sorting"}
+    assert plan["acquisition_recording_mapping"]["evidence"] == (
+        "retained_preprocessing_source_and_unique_header"
+    )
+
+
 def test_retained_source_selection_takes_precedence_over_equal_lengths(
     inventory,
 ):
@@ -714,8 +745,9 @@ def test_np1_missing_pair_is_reported_on_the_affected_block(inventory):
     assert "continuous_input_unresolved" in _codes(plan)
 
 
+@pytest.mark.parametrize("ap_jump_s", [0, 0.000501])
 def test_np1_pair_uses_timestamps_instead_of_requiring_equal_lengths(
-    inventory,
+    inventory, ap_jump_s
 ):
     paired = _np1_streams(inventory)
     for ap in inventory["recordings"]:
@@ -732,9 +764,22 @@ def test_np1_pair_uses_timestamps_instead_of_requiring_equal_lengths(
                     [i, start + i / rate] for i in [0, count // 2, count - 1]
                 ],
             }
+            if record is ap and ap["experiment"] == "experiment1":
+                segment["timing"]["samples"][1][1] += ap_jump_s
     plan = _plan(inventory)
-    assert _codes(plan) == {"main_shanks_without_sorting"}
     main = next(r for r in plan["continuous_inputs"] if r["role"] == "main")
+    if ap_jump_s:
+        assert not main["selected"]
+        diagnostic = next(
+            item
+            for item in plan["diagnostics"]
+            if item["code"] == "conversion.continuous_input_unresolved"
+        )
+        assert "Sampled AP timestamps" in diagnostic["message"]
+        assert "501.0 µs. The limit is 500.0 µs." in diagnostic["message"]
+        assert "timestamp arrays for gaps or jumps" in diagnostic["next_step"]
+        return
+    assert _codes(plan) == {"main_shanks_without_sorting"}
     assert main["selected"]
     assert main["lfp_timing"]["0"]["lfp_offset_s"] == pytest.approx(0.0096)
 

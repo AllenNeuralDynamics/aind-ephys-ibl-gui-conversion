@@ -2,8 +2,13 @@
 
 import struct
 
+import numpy as np
 import pytest
 
+from aind_ephys_ibl_gui_conversion.inventory import (
+    LocalMetadataStore,
+    observe_recording_timing,
+)
 from aind_ephys_ibl_gui_conversion.recording_timing import (
     observe_timing,
     validate_pair,
@@ -66,11 +71,30 @@ def test_matching_durations_do_not_waive_clock_disagreement():
         )
 
 
-def test_interior_timestamp_jump_is_not_hidden_by_matching_endpoints():
+def test_small_ap_and_lfp_timestamp_deviations_are_accepted():
     ap = _segment(300000, 30000)
-    ap["timing"]["samples"][2][1] += 0.005
-    with pytest.raises(ValueError, match="not affine"):
-        validate_pair(ap, _segment(25000, 2500), 30000, 2500)
+    lf = _segment(25000, 2500)
+    ap["timing"]["samples"][2][1] += 0.000201
+    lf["timing"]["samples"][2][1] += 0.000402
+
+    timing = validate_pair(ap, lf, 30000, 2500)
+
+    assert timing["evidence"] == "sampled_timestamp_agreement"
+    assert timing["clock_tolerance_s"] == 1 / 2500
+
+
+@pytest.mark.parametrize("stream", ["AP", "LFP"])
+def test_interior_timestamp_jump_is_not_hidden_by_matching_endpoints(stream):
+    ap = _segment(300000, 30000)
+    lf = _segment(25000, 2500)
+    segment = ap if stream == "AP" else lf
+    segment["timing"]["samples"][2][1] += 0.000501
+    with pytest.raises(
+        ValueError,
+        match=f"Sampled {stream} timestamps differ from evenly spaced",
+    ) as exc:
+        validate_pair(ap, lf, 30000, 2500)
+    assert "by up to 501.0 µs. The limit is 500.0 µs." in str(exc.value)
 
 
 def test_missing_timing_keeps_the_strict_legacy_duration_rule():
@@ -141,3 +165,36 @@ def test_absent_timestamp_arrays_are_transport_independent():
     assert observe_timing(LegacyStore(), "recording.zarr", 0, 100, 30000) == {
         "status": "absent"
     }
+
+
+def test_legacy_native_timestamps_use_only_header_and_sample_ranges(tmp_path):
+    class RangeStore(LocalMetadataStore):
+        def __init__(self, root):
+            super().__init__(root)
+            self.sizes = []
+
+        def read_bytes(self, path, *, offset, size):
+            self.sizes.append(size)
+            return super().read_bytes(path, offset=offset, size=size)
+
+    recording = dict(format="open_ephys", stream="Record Node 101#ProbeA-LFP")
+    segment = dict(
+        metadata_path="recording1/structure.oebin", sample_count=1000
+    )
+    path = (
+        tmp_path
+        / "recording1/continuous/ProbeA-LFP/synchronized_timestamps.npy"
+    )
+    path.parent.mkdir(parents=True)
+    np.save(path, np.arange(1000, dtype=">f8") / 2500)
+    store = RangeStore(tmp_path)
+    timing = observe_recording_timing(store, recording, segment)
+    assert timing["status"] == "observed"
+    assert timing["samples"][-1] == [999, 999 / 2500]
+    assert len(store.sizes) == 7
+    assert store.sizes[-5:] == [8] * 5
+    assert sum(store.sizes) < 200
+
+    segment["sample_count"] -= 1
+    timing = observe_recording_timing(store, recording, segment)
+    assert timing["status"] == "invalid"

@@ -261,6 +261,44 @@ def inspection_diagnostic(
     finding: dict[str, Any], asset: dict[str, Any]
 ) -> Diagnostic:
     """Distinguish an uninspected source from an inspected empty source."""
+    if finding["code"] in {
+        "native_wideband_stream_absent",
+        "native_neuropixels_stream_absent",
+    }:
+        return Diagnostic(
+            code=f"inventory.{finding['code']}",
+            message=(
+                "The Open Ephys headers have no supported Neuropixels stream."
+            ),
+            expected="A native Neuropixels stream or transformed asset.",
+            observed={},
+            next_step="Check the headers or use the transformed asset.",
+            subject=dict(
+                asset=asset.get("name") or finding["asset"],
+                path=finding["path"],
+            ),
+            evidence=(dict(asset=finding["asset"], path=finding["path"]),),
+            outcome="unknown",
+        )
+    if finding["code"] == "no_recording_layout":
+        return Diagnostic(
+            code="inventory.no_recording_layout",
+            message="The raw asset has no supported recording directory.",
+            expected=(
+                "A transformed recording or native Open Ephys Record Node "
+                "directory "
+                "at the asset root or directly under ecephys/."
+            ),
+            observed={},
+            next_step=(
+                "Check the worker's raw asset mount and its layout. "
+                "If the recording is stored in a different format, use "
+                "the clipped or compressed asset for this session."
+            ),
+            subject=dict(asset=asset.get("name") or finding["asset"]),
+            evidence=(dict(asset=finding["asset"], path=finding.get("path")),),
+            outcome="unknown",
+        )
     return Diagnostic(
         code="inventory." + finding["code"],
         message=(
@@ -316,6 +354,8 @@ def diagnose_plan(
             "unknown_segment_structure",
             "invalid_array_shape",
             "no_recording_layout",
+            "native_wideband_stream_absent",
+            "native_neuropixels_stream_absent",
         }
     ]
     diagnostics = list(inspection)
@@ -370,6 +410,35 @@ def diagnose_plan(
         observed = {
             k: v for k, v in finding.items() if k not in {"code", "severity"}
         }
+        if (
+            code == "acquisition_recording_mapping_unverified"
+            and finding.get("sorting_recording") == "recording"
+        ):
+            message = (
+                "The sorting output uses the generic recording label "
+                "'recording', so this check could not verify which "
+                "Open Ephys recording it belongs to."
+            )
+            action = (
+                "Compare the retained sorting source and segment with "
+                "the listed structure.oebin headers. If they identify "
+                "the same recording, share that evidence with the "
+                "converter maintainers."
+            )
+        reason = str(finding.get("reason", ""))
+        timing_check, _, timing_error = reason.partition(": ")
+        if (
+            code == "continuous_input_unresolved"
+            and timing_check == "lfp_timing_unverified"
+        ):
+            message = (
+                f"{timing_error.rstrip('.')}. "
+                "Continuous metrics require verified AP/LFP timing."
+            )
+            action = (
+                "Check the AP and LFP timestamp arrays for gaps or jumps "
+                "and verify that the streams cover the same interval."
+            )
         if finding.get("analyzer_id"):
             observed.update(
                 _analyzer_evidence(plan, inventory, finding["analyzer_id"])

@@ -62,6 +62,75 @@ def sources(files):
     ]
 
 
+def test_native_wideband_inventory_uses_file_size_and_retained_source(
+    tmp_path, monkeypatch
+):
+    import probeinterface
+
+    from aind_ephys_ibl_gui_conversion.inventory import LocalMetadataStore
+    from aind_ephys_ibl_gui_conversion.source_provenance import (
+        parse_preprocessing_source,
+        source_matches,
+    )
+
+    stream = "Neuropix-PXI-115.ProbeA"
+    node = tmp_path / "ecephys" / "Record Node 106"
+    recording = node / "experiment1" / "recording1"
+    traces = recording / "continuous" / stream
+    traces.mkdir(parents=True)
+    (traces / "continuous.dat").write_bytes(bytes(32))
+    (node / "settings.xml").write_text("<SETTINGS/>")
+    (recording / "structure.oebin").write_text(
+        json.dumps(
+            {
+                "continuous": [
+                    {
+                        "folder_name": stream + "/",
+                        "num_channels": 2,
+                        "sample_rate": 30_000,
+                        "channels": [{"identifier": "neuropixels.electrode"}],
+                    }
+                ]
+            }
+        )
+    )
+    probe = probeinterface.Probe()
+    probe.set_contacts(
+        [[0, 0], [0, 20]], shapes="circle", shape_params={"radius": 5}
+    )
+    probe.set_contact_ids(["0", "1"])
+    probe.set_device_channel_indices([0, 1])
+    probe.annotate(serial_number="test-probe")
+    monkeypatch.setattr(
+        probeinterface,
+        "read_openephys_neuropixels",
+        lambda *_args, **_kwargs: probe,
+    )
+    raw = {"key": "raw", "role": "raw"}
+    inventory = build_inventory([(raw, LocalMetadataStore(tmp_path))])
+    (native,) = inventory["recordings"]
+    assert native["format"] == "open_ephys"
+    assert native["segments"][0]["sample_count"] == 8
+    source = parse_preprocessing_source(
+        {
+            "class": "OpenEphysBinaryRecordingExtractor",
+            "kwargs": {
+                "folder_path": "../data/ecephys/ecephys",
+                "stream_name": "Record Node 106#" + stream,
+                "block_index": 0,
+            },
+        }
+    )
+    assert source_matches(source, native, raw, sole_input=True)
+    assert not source_matches(source, native, raw)
+    assert not source_matches(
+        dict(source, stream="Record Node 105#" + stream),
+        native,
+        raw,
+        sole_input=True,
+    )
+
+
 def test_retained_heterogeneous_recording(retained):
     inventory = build_inventory(sources(retained))
     # 43 probe blocks and 11 auxiliary NI-DAQ blocks are observed equally.

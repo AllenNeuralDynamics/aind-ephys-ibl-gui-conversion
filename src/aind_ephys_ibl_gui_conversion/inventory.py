@@ -38,6 +38,18 @@ class MetadataStore(Protocol):
         """Read bounded JSON, raising FileNotFoundError for an absent key."""
         ...
 
+    def read_chunk(self, path: str) -> bytes:
+        """Read a small metadata file with an enforced size limit."""
+        ...
+
+    def read_bytes(self, path: str, *, offset: int, size: int) -> bytes:
+        """Read a bounded byte range from an asset file."""
+        ...
+
+    def file_size(self, path: str) -> int:
+        """Get an object size without reading its contents."""
+        ...
+
 
 def relative_path(path: str) -> str:
     """Reject references escaping an asset, including absolute paths."""
@@ -68,6 +80,10 @@ class LocalMetadataStore:
             return []
         return sorted(p.name for p in directory.iterdir() if p.is_dir())
 
+    def file_size(self, path: str) -> int:
+        """Get the size of a mounted recording without opening its data."""
+        return self._path(path).stat().st_size
+
     def read_json(self, path: str) -> Any:
         """Read at most the metadata size limit."""
         with self._path(path).open("rb") as handle:
@@ -93,6 +109,25 @@ class LocalMetadataStore:
         return content
 
 
+def observe_recording_timing(
+    store: MetadataStore, recording: dict[str, Any], segment: dict[str, Any]
+) -> dict[str, Any]:
+    """Read the clock evidence available in the recording's storage format."""
+    if recording.get("format") == "open_ephys":
+        from aind_ephys_ibl_gui_conversion.open_ephys import (
+            observe_open_ephys_timing,
+        )
+
+        return observe_open_ephys_timing(store, recording["stream"], segment)
+    return observe_timing(
+        store,
+        recording["path"],
+        segment["index"],
+        segment["sample_count"],
+        recording["sampling_frequency"],
+    )
+
+
 def _id(asset: str, path: str, kind: str) -> str:
     """Keep identity stable when assets move between deployment roots."""
     return hashlib.sha256(
@@ -112,7 +147,11 @@ def _finding(
 ) -> None:
     """Retain diagnostic evidence without dropping its source record."""
     finding: dict[str, Any] = dict(
-        code=code, asset=asset, path=path, record=record, detail=detail
+        code=code,
+        asset=asset,
+        path=path,
+        record=record,
+        detail=detail,
     )
     if error is not None:
         finding["error"] = error
@@ -168,9 +207,11 @@ def _geometry(
     path: str,
     probe_group: Any,
     annotations: Any = None,
+    *,
+    identity: str = "channels",
 ) -> str:
     """Preserve producer channel ordering and physical identity verbatim."""
-    config_id = _id(asset, path, "channels")
+    config_id = _id(asset, path, identity)
     probes = probe_metadata(probe_group, annotations)
     inventory["channel_configurations"].append(
         dict(id=config_id, asset=asset, metadata_path=path, probes=probes)
@@ -179,10 +220,14 @@ def _geometry(
 
 
 def _headers(
-    store: MetadataStore, base: str, inventory: dict[str, Any], asset: str
+    store: MetadataStore,
+    base: str,
+    inventory: dict[str, Any],
+    asset: str,
+    nodes: list[str] | None = None,
 ) -> None:
     """Observe every declared stream in each recording header."""
-    for node in store.directories(base):
+    for node in store.directories(base) if nodes is None else nodes:
         for experiment in store.directories(f"{base}/{node}"):
             for recording in store.directories(f"{base}/{node}/{experiment}"):
                 path = (
@@ -270,6 +315,8 @@ def _compressed_record(
         _finding(inventory, "unknown_segment_structure", asset, path)
         segment_count = 0
     segments = []
+    rate = attrs.get("sampling_frequency")
+    recording = dict(path=path, sampling_frequency=rate)
     for index in range(segment_count):
         array_path = f"{path}/traces_seg{index}/.zarray"
         array = _read(store, array_path, inventory, asset)
@@ -289,15 +336,14 @@ def _compressed_record(
                 channel_count=shape[1] if len(shape) == 2 else None,
             )
         )
-        rate = attrs.get("sampling_frequency")
         if (
             shape
             and shape[0] > 1
             and isinstance(rate, (int, float))
             and rate > 0
         ):
-            segments[-1]["timing"] = observe_timing(
-                store, path, index, shape[0], rate
+            segments[-1]["timing"] = observe_recording_timing(
+                store, recording, segments[-1]
             )
     record_id = _id(asset, path, "compressed")
     inventory["recordings"].append(
@@ -331,15 +377,36 @@ def _raw(store: MetadataStore, inventory: dict[str, Any], asset: str) -> None:
     # Enumerate known format containers; both layouts may coexist. Do not pick
     # the first or walk recursively into signal storage.
     found = False
-    for prefix in ("", "ecephys/"):
-        children = store.directories(prefix or ".")
+    native_nodes = {}
+    for base in (".", "ecephys"):
+        children = store.directories(base)
+        nodes = [
+            name for name in children if re.fullmatch(r"Record Node \d+", name)
+        ]
+        if nodes:
+            native_nodes[base] = nodes
         if "ecephys_clipped" in children:
             found = True
-            _headers(store, prefix + "ecephys_clipped", inventory, asset)
+            _headers(
+                store,
+                relative_path(f"{base}/ecephys_clipped"),
+                inventory,
+                asset,
+            )
         if "ecephys_compressed" in children:
             found = True
-            _compressed(store, prefix + "ecephys_compressed", inventory, asset)
-    if not found:
+            _compressed(
+                store,
+                relative_path(f"{base}/ecephys_compressed"),
+                inventory,
+                asset,
+            )
+    if not found and native_nodes:
+        from aind_ephys_ibl_gui_conversion.open_ephys import observe_open_ephys
+
+        for base, nodes in native_nodes.items():
+            observe_open_ephys(store, base, inventory, asset, nodes)
+    elif not found:
         _finding(inventory, "no_recording_layout", asset, ".")
 
 
@@ -540,7 +607,11 @@ def _source_comparisons(
         for candidate in candidates:
             comparisons[candidate["id"]]["preprocessing_source_path"] = (
                 source_matches(
-                    provenance, candidate, assets[candidate["asset"]]
+                    provenance,
+                    candidate,
+                    assets[candidate["asset"]],
+                    sole_input=assets[sorting["asset"]].get("source_keys")
+                    == [candidate["asset"]],
                 )
             )
     return comparisons
@@ -551,12 +622,20 @@ def _relationships(inventory: dict[str, Any]) -> None:
     configs = {c["id"]: c for c in inventory["channel_configurations"]}
     assets = {a["key"]: a for a in inventory["assets"]}
     for recording in inventory["recordings"]:
+        native_headers = (
+            {s["metadata_path"] for s in recording["segments"]}
+            if recording.get("format") == "open_ephys"
+            else None
+        )
         candidates = [
             h
             for h in inventory["recorded_streams"]
             if h["asset"] == recording["asset"]
             and h["experiment"] == recording["experiment"]
             and h["stream"] == recording["stream"]
+            and (
+                native_headers is None or h["metadata_path"] in native_headers
+            )
         ]
         inventory["relationships"].append(
             dict(

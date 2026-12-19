@@ -140,18 +140,33 @@ geometry, sample-rate, or AP/LFP checks. NP1 LFP inputs are paired
 with AP blocks within the same source asset and experiment, with compatible
 segment durations. LFP blocks do not compete as main AP recordings.
 
-For timestamped NP1 sources, discovery reads five evenly spaced timestamp
+Discovery also accepts native Open Ephys Neuropixels exports when
+the asset has no transformed recording layout. It reads `structure.oebin`,
+probe settings, and the byte size of each `continuous.dat`. SpikeInterface
+opens the selected experiment and stream directly during extraction. Retained
+sorting provenance must identify the source and selected segments.
+
+For native AP/LFP, each pair must reference the same acquisition headers in
+segment order. Discovery reads five timestamp values per stream from
+`timestamps.npy` when the export has `sample_numbers.npy`, or from
+`synchronized_timestamps.npy` for older exports. The timestamp arrays must
+contain one float64 value in seconds per trace sample. Missing or invalid
+timestamp evidence leaves the pair unresolved. Extraction reads the same
+timestamp values from the mounted recording before scheduling shared windows.
+
+For timestamped Zarr sources, discovery reads five evenly spaced timestamp
 scalars per segment, including the first and last, using bounded reads from
 float64 Zarr v2 `times_seg<N>` arrays. Uncompressed arrays use scalar byte
 ranges; Blosc timestamps decode individual chunks with an 8 MiB limit on both
 encoded and decoded sizes. Explicit `t_starts` arrays are also supported.
 It never reads voltage chunks or loads a full timestamp vector. Unsupported
-timestamp encodings remain unresolved.
+timestamp encodings remain unresolved. Zarr pairs without timestamp arrays
+can still use the legacy duration check.
 
-The planner accepts a pair when sampled timestamps fit affine sample clocks,
-relative clock disagreement stays within one LFP sample over the segment,
-and the start and end boundaries differ by at most 50 ms. This is a bounded
-edge-skew policy, not permission to pair recordings by similar duration.
+The planner accepts a pair when each stream's sampled timestamps deviate by
+at most 0.5 ms from the clock defined by its endpoints, relative clock
+disagreement stays within one LFP sample over the segment, and the start
+and end boundaries differ by at most 50 ms.
 Source, experiment, stream, segment, and geometry checks still apply. Each
 selected pair records `lfp_timing`, including its measured offset in AP
 sample-zero seconds, common interval, clock disagreement, and policy limits.

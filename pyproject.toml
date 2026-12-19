@@ -27,6 +27,7 @@ dependencies = [
     "wavpack-numcodecs",
     "numpy",
     "pandas>=2.3.3",
+    "probeinterface>=0.4.2",
     "scipy>=1.15.3",
     "spikeinterface[metrics]>=0.104,<0.106",
     "numcodecs>=0.13.1",

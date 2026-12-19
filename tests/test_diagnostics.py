@@ -93,6 +93,31 @@ def test_service_error_code_survives_without_credential_bearing_strings():
     assert "secret" not in json.dumps(report.to_dict())
 
 
+def test_native_open_ephys_without_neuropixels_explains_supported_input():
+    from .test_inventory import MemoryStore
+
+    node = "ecephys/Record Node 106"
+    inventory = build_inventory(
+        [
+            (
+                {"key": "raw", "role": "raw"},
+                MemoryStore(
+                    {f"{node}/experiment1/recording1/structure.oebin": {}}
+                ),
+            ),
+            ({"key": "sort", "role": "sorted", "source_keys": ["raw"]}, None),
+        ]
+    )
+    report = plan_report(build_conversion_plan(inventory, "ProbeA", "sort"))
+    diagnosis = next(
+        d
+        for d in report.diagnostics
+        if d.code == "inventory.native_neuropixels_stream_absent"
+    )
+    assert "Neuropixels stream" in diagnosis.message
+    assert "transformed asset" in diagnosis.next_step
+
+
 def test_missing_collection_names_available_streams_without_guessing_a_fix():
     path = Path(__file__).parent / "fixtures/inventory_858398.json.gz"
     with gzip.open(path, "rt") as handle:
